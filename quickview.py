@@ -1387,6 +1387,9 @@ class QuickView(QWidget):
         self._placement_finish_timer = QTimer(self)
         self._placement_finish_timer.setSingleShot(True)
         self._placement_finish_timer.timeout.connect(self._finish_placement)
+        self._placement_fallback_timer = QTimer(self)
+        self._placement_fallback_timer.setSingleShot(True)
+        self._placement_fallback_timer.timeout.connect(self._reveal_without_ack)
 
         self.titlebar = TitleBar(self)
         self.content = QStackedLayout()
@@ -1539,21 +1542,29 @@ class QuickView(QWidget):
         self._placement_generation += 1
         self._placement_frame_timer.stop()
         self._placement_finish_timer.stop()
+        self._placement_fallback_timer.stop()
         self._placement_frame_generation = None
         self._placement_finish_generation = None
         self._pending_preview = None
         self._placement_pending = False
         self.panel.show()
         if QGuiApplication.platformName().startswith("wayland"):
-            # Clear native output state between previews, keeping workers
-            # and the decoded-image cache resident.
-            self.destroy()
-            self._overlay_handle = None
-            self._overlay_screen = None
-            self._overlay_fit_timer.stop()
+            # Deferred: dismiss() can run inside this window's own event
+            # (the close button's click), and destroying it there crashes.
+            QTimer.singleShot(0, self._drop_native_window)
         # The next preview starts centred again, whatever this one was
         # dragged to.
         self._panel_pos = None
+
+    def _drop_native_window(self):
+        """Clear native output state between previews, keeping workers
+        and the decoded-image cache resident."""
+        if self.isVisible():
+            return  # a new preview opened before this ran
+        self.destroy()
+        self._overlay_handle = None
+        self._overlay_screen = None
+        self._overlay_fit_timer.stop()
 
     def closeEvent(self, event):
         event.ignore()
@@ -1647,6 +1658,7 @@ class QuickView(QWidget):
             # consumed before requesting the new placement frame.
             self.panel.hide()
             self._apply_mask()
+            self._placement_fallback_timer.start(300)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1684,7 +1696,7 @@ class QuickView(QWidget):
         self._overlay_screen = screen
         path = self._pending_preview
         if path is not None:
-            self._build_preview(path)
+            self._build_deferred(path)
             if (generation != self._placement_generation
                     or self._pending_preview != path or not self.isVisible()):
                 if self._placement_pending and self.isVisible():
@@ -1694,6 +1706,32 @@ class QuickView(QWidget):
         self._place_panel()
         self._placement_frame_timer.stop()
         self._placement_pending = False
+        self.panel.show()
+        self._apply_mask()
+
+    def _build_deferred(self, path: str):
+        # Runs from a timer with the window already mapped and focused: an
+        # exception here would leave it invisible, so show an error card.
+        try:
+            self._build_preview(path)
+        except Exception:
+            log.exception("preview failed: %s", path)
+            self.clear_content()
+            self.show_message("Could not preview this file.")
+
+    def _reveal_without_ack(self):
+        # shortcut: reveals even if placement may be off; fires only when the
+        # compositor never acknowledges a frame, so the preview cannot stay hidden.
+        if not self._placement_pending or not self.isVisible():
+            return
+        log.debug("no frame acknowledgement after 300 ms; revealing anyway")
+        self._placement_frame_timer.stop()
+        self._placement_finish_timer.stop()
+        self._placement_pending = False
+        path, self._pending_preview = self._pending_preview, None
+        if path is not None:
+            self._build_deferred(path)
+        self._place_panel()
         self.panel.show()
         self._apply_mask()
 
@@ -1745,14 +1783,16 @@ class QuickView(QWidget):
         content = self.content.currentWidget()
         pix = content.pixmap() if isinstance(content, ImageLabel) else None
         if pix is not None and not pix.isNull():
-            # Keep the image panel's original padding and 40px titlebar,
-            # shrinking both image axes together on a narrower output.
-            bounds = QSize(max(int(self.width() * 0.85) - 24, 1),
-                           max(int(self.height() * 0.85) - 64, 1))
+            # Room around the image: ImageLabel's 12px padding, the 40px
+            # titlebar, and the panel's 1px border plus (1, 0, 1, 1) layout
+            # margins. Short of this the image is scaled a few px and blurs.
+            pad_w, pad_h = 24 + 4, 24 + 40 + 3
+            bounds = QSize(max(int(self.width() * 0.85) - pad_w, 1),
+                           max(int(self.height() * 0.85) - pad_h, 1))
             source_size = pix.deviceIndependentSize().toSize()
             size = source_size.scaled(bounds.boundedTo(source_size), Qt.KeepAspectRatio)
-            pw = max(min(480, self.width() - left - right), size.width() + 24)
-            ph = max(min(360, self.height() - top - bottom), size.height() + 64)
+            pw = max(min(480, self.width() - left - right), size.width() + pad_w)
+            ph = max(min(360, self.height() - top - bottom), size.height() + pad_h)
         self.panel.resize(max(pw, 1), max(ph, 1))
         if self._panel_pos is None:
             self.center_panel()

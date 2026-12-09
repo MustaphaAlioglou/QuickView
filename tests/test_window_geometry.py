@@ -182,6 +182,8 @@ class WindowGeometry(unittest.TestCase):
         window._overlay_fit_timer.start(0)
         with patch.object(quickview.QGuiApplication, "platformName", return_value="wayland"):
             window.dismiss()
+        self.assertIsNotNone(window.windowHandle())  # not torn down mid-event
+        QApplication.processEvents()
         self.assertIsNone(window.windowHandle())
         self.assertIsNone(window._overlay_handle)
         self.assertIsNone(window._overlay_screen)
@@ -233,7 +235,7 @@ class WindowGeometry(unittest.TestCase):
                      patch.object(window, "_prefetch_neighbors"):
                     window.fit_overlay()
                     window._display_image("/tmp/test.png", pix, "1200x1200")
-                    self.assertEqual(window.panel.width() - 24, window.panel.height() - 64)
+                    self.assertEqual(window.panel.width() - 28, window.panel.height() - 67)
                     self.assertGreater(window.panel.width(), 800)
                     self.assert_panel_centred()
 
@@ -245,6 +247,19 @@ class WindowGeometry(unittest.TestCase):
             window.fit_overlay(self.screen(QRect(0, 0, 2560, 1440)))
             window._display_image("/tmp/small.png", pix, "100x100")
         self.assertEqual(window.panel.size(), QSize(480, 360))
+
+    def test_an_image_that_fits_is_drawn_at_its_own_size(self):
+        window = self.window
+        pix = QPixmap(1000, 600)
+        pix.fill(QColor("red"))
+        window._overlay_screen = self.screen(QRect(0, 0, 2560, 1440))
+        with patch.object(window, "_prefetch_neighbors"):
+            window.fit_overlay()
+            window._display_image("/tmp/fits.png", pix, "1000x600")
+        window.panel.layout().activate()
+        room = window.content.currentWidget().contentsRect().size()
+        self.assertGreaterEqual(room.width(), 1000)
+        self.assertGreaterEqual(room.height(), 600)
 
     def test_repeated_image_layout_is_independent_of_old_panel_request(self):
         window = self.window
@@ -294,6 +309,31 @@ class WindowGeometry(unittest.TestCase):
                 self.wait_for(lambda: bool(painted_sizes))
                 self.assertTrue(all(size == QSize(1080, 1920) for size in painted_sizes))
                 self.assert_panel_centred()
+            window.dismiss()
+
+    def test_a_failing_build_still_reveals_an_error_card(self):
+        window = self.window
+        with patch.object(quickview.QGuiApplication, "platformName", return_value="wayland"), \
+             patch.object(window, "_build_preview", side_effect=OSError("boom")), \
+             self.assertLogs(quickview.log, "ERROR"):
+            window.show_file("/nonexistent/quickview-broken.txt")
+            with patch.object(window.windowHandle(), "requestUpdate"):
+                self.wait_for(lambda: window.panel.isVisible())
+            self.assertFalse(window._placement_pending)
+            self.assertIn("Could not preview", window.content.currentWidget().text())
+            window.dismiss()
+
+    def test_preview_is_revealed_when_the_compositor_never_acknowledges(self):
+        from PySide6.QtTest import QTest
+
+        window = self.window
+        with patch.object(quickview.QGuiApplication, "platformName", return_value="wayland"):
+            window.show_file("/nonexistent/quickview-no-ack.txt")
+            with patch.object(window.windowHandle(), "requestUpdate"):
+                QTest.qWait(100)
+                self.assertTrue(window.panel.isHidden())
+                self.wait_for(lambda: window.panel.isVisible())
+                self.assertFalse(window._placement_pending)
             window.dismiss()
 
     def test_dismiss_cancels_a_pending_reveal(self):
