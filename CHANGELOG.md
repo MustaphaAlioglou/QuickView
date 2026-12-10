@@ -5,6 +5,16 @@ project has no version tags yet, so entries are dated.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 
+## 2026-12-10
+
+### Added
+
+- **Ctrl+F works in text and code previews**, with the same find row as PDFs
+  and books. Case is ignored, and a match has to sit on one line.
+- **Ctrl+scroll zooms text previews.** Works in text and code files, and in
+  folder and archive listings. The size is remembered across files and
+  restarts, and a button to reset it shows for a few seconds after a change.
+
 ## 2026-10-07
 
 ### Added

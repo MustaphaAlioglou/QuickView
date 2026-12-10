@@ -57,7 +57,7 @@ from renderers import (
 from PySide6.QtCore import (
     Qt, QUrl, QEvent, QPoint, QRect, QSize, QObject, QSocketNotifier,
     QThreadPool, QTimer, QFileInfo, QFileSystemWatcher, QMimeDatabase,
-    QStandardPaths, Signal,
+    QSettings, QStandardPaths, Signal,
 )
 from PySide6.QtGui import (
     QAction, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QRegion,
@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QStackedLayout, QStyle,
     QStyleOptionSlider, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QTabWidget, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
     QGraphicsDropShadowEffect,
 )
 
@@ -323,7 +323,7 @@ PANEL_STYLE = Template("""
         QPlainTextEdit {
             background-color: $bg; color: $text_dim;
             border: none; padding: 8px 14px;
-            font-family: monospace; font-size: 12px;
+            font-family: monospace;
         }
         QLabel { color: $text_dim; }
         QSlider::groove:horizontal {
@@ -334,6 +334,102 @@ PANEL_STYLE = Template("""
             background: $slider_handle;
         }
     """)
+
+
+# Find highlights. The match the reader is standing on is opaque enough to
+# find at a glance; the rest are a soft wash so the text stays legible.
+CURRENT_MATCH = QColor(255, 190, 40, 200)
+OTHER_MATCH = QColor(255, 220, 90, 90)
+# Every highlight is checked on every repaint of a text preview.
+TEXT_MAX_MATCHES = 5000
+
+
+class TextView(QPlainTextEdit):
+    """Read-only text whose Ctrl+scroll zoom is remembered across previews."""
+
+    MIN_PT, MAX_PT = 5, 48
+
+    def __init__(self, text: str):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setPlainText(text)
+        self.setFrameShape(QFrame.NoFrame)
+        # 12px, but in points and not in PANEL_STYLE: Qt's own Ctrl+scroll
+        # zoom ignores pixel sizes and cannot override a stylesheet's.
+        self._default_pt = 12 * 72 / self.logicalDpiY()
+        self._state = QSettings(
+            os.path.join(DATA_DIR, "state.ini"), QSettings.IniFormat
+        )
+        saved = self._state.value("text_pt", self._default_pt, type=float)
+        self._set_pt(
+            saved if self.MIN_PT <= saved <= self.MAX_PT else self._default_pt
+        )
+
+        self.reset_btn = QPushButton(self)
+        self.reset_btn.setObjectName("openBtn")
+        self.reset_btn.setFocusPolicy(Qt.NoFocus)
+        self.reset_btn.clicked.connect(self.reset_zoom)
+        self.reset_btn.hide()
+        self._reset_timer = QTimer(self)
+        self._reset_timer.setSingleShot(True)
+        self._reset_timer.setInterval(4000)
+        self._reset_timer.timeout.connect(self.reset_btn.hide)
+
+    def _set_pt(self, pt: float):
+        font = self.font()
+        font.setPointSizeF(pt)
+        self.setFont(font)
+
+    def reset_zoom(self):
+        self._set_pt(self._default_pt)
+        self._state.remove("text_pt")
+        self.reset_btn.hide()
+
+    def find_all(self, query: str) -> list:
+        """A cursor per match, ignoring case; one over the cap at most."""
+        hits = []
+        cursor = self.document().find(query)
+        while not cursor.isNull() and len(hits) <= TEXT_MAX_MATCHES:
+            hits.append(cursor)
+            cursor = self.document().find(query, cursor)
+        return hits
+
+    def set_matches(self, hits: list, current: int):
+        selections = []
+        for i, cursor in enumerate(hits):
+            sel = QTextEdit.ExtraSelection()
+            sel.cursor = cursor
+            sel.format.setBackground(
+                CURRENT_MATCH if i == current else OTHER_MATCH
+            )
+            if i == current:
+                sel.format.setForeground(Qt.black)
+            selections.append(sel)
+        self.setExtraSelections(selections)
+
+    def scroll_to(self, hit: QTextCursor):
+        cursor = QTextCursor(hit)
+        cursor.setPosition(hit.selectionStart())  # no selection over the match
+        self.setTextCursor(cursor)
+        self.centerCursor()
+
+    def wheelEvent(self, event):
+        before = self.font().pointSizeF()
+        super().wheelEvent(event)
+        pt = self.font().pointSizeF()
+        if pt == before:
+            return  # an ordinary scroll
+        if not self.MIN_PT <= pt <= self.MAX_PT:
+            pt = max(self.MIN_PT, min(pt, self.MAX_PT))
+            self._set_pt(pt)
+        self._state.setValue("text_pt", pt)
+        percent = round(100 * pt / self._default_pt)
+        self.reset_btn.setText(f"{percent}%  ·  Reset zoom")
+        self.reset_btn.adjustSize()
+        area = self.viewport().geometry()
+        self.reset_btn.move(area.right() - self.reset_btn.width(), area.top())
+        self.reset_btn.setVisible(percent != 100)
+        self._reset_timer.start()
 
 
 class ImageLabel(QLabel):
@@ -426,12 +522,9 @@ class MatchOverlay(QWidget):
             return
         painter = QPainter(self)
         for i, (x, y, w, h) in enumerate(self._rects):
-            # The match the reader is standing on is opaque enough to find
-            # at a glance; the rest are a soft wash so the page stays legible.
             painter.fillRect(
                 QRect(x, y, w, h),
-                QColor(255, 190, 40, 200) if i in self._current
-                else QColor(255, 220, 90, 90),
+                CURRENT_MATCH if i in self._current else OTHER_MATCH,
             )
         painter.end()
 
@@ -1333,12 +1426,13 @@ class QuickView(QWidget):
         self._pdf_gen = None  # token invalidating in-flight page appends
         self._pdf_labels = []  # one placeholder per page of the open PDF
         self._pdf_overlays = []  # a MatchOverlay per page, for find results
-        self._find_bar = None    # the Ctrl+F row, while a PDF is showing
-        self._find_scroll = None  # the page column's QScrollArea
+        self._find_bar = None    # the Ctrl+F row, while the preview has one
+        self._find_scroll = None  # the page column's QScrollArea, or the TextView
         self._find_path = None   # the document find is currently bound to
         self._find_op = None     # which search op that document needs
-        self._find_hits = []     # [[page, x, y, w, h], ...] for the query
+        self._find_hits = []     # page rectangles, or cursors in a TextView
         self._find_of = None     # the query _find_hits belongs to
+        self._find_capped = False  # there were more hits than are kept
         self._find_loose = False  # hits came from the spaces-ignored pass
         self._find_at = -1       # index into _find_hits
         self._find_page_w = 0    # pixel width the hits were computed for
@@ -2856,9 +2950,9 @@ class QuickView(QWidget):
             sc.setEnabled(on)
 
     def open_find(self):
-        """Ctrl+F: reveal the find row, if a PDF is what is showing."""
+        """Ctrl+F: reveal the find row, if the preview has one."""
         if self._find_bar is None:
-            return  # not a PDF (or nothing open) — Ctrl+F does nothing
+            return  # not searchable (or nothing open) — Ctrl+F does nothing
         self._find_bar.show()
         self._find_input.setFocus()
         self._find_input.selectAll()
@@ -2958,6 +3052,17 @@ class QuickView(QWidget):
 
     def _find_submit(self):
         query = self._find_input.text()
+        if query and isinstance(self._find_scroll, TextView):
+            hits = self._find_scroll.find_all(query)
+            self._find_of = query
+            self._find_capped = len(hits) > TEXT_MAX_MATCHES
+            self._find_hits = hits[:TEXT_MAX_MATCHES]
+            self._find_at = -1
+            self._find_loose = False  # an earlier PDF search may have set it
+            self._find_label.setText("no matches")
+            self._paint_matches()
+            self._find_step(+1)
+            return
         if not query or self._find_path is None:
             return
         self._find_label.setText("…")
@@ -2997,12 +3102,14 @@ class QuickView(QWidget):
             self.pool, self._find_path, job, on_frame, on_done, self,
         )
 
-    def _update_find_label(self, capped: bool = False, loose: bool = None):
+    def _update_find_label(self, capped: bool = None, loose: bool = None):
         if not self._find_hits:
             return
+        if capped is not None:
+            self._find_capped = capped
         if loose is not None:
             self._find_loose = loose
-        total = f"{len(self._find_hits)}{'+' if capped else ''}"
+        total = f"{len(self._find_hits)}{'+' if self._find_capped else ''}"
         # "≈" means the exact phrase was not in the text layer and the hits
         # come from the spaces-ignored fallback — the reader should know the
         # match is the renderer's best guess, not a literal one.
@@ -3021,6 +3128,9 @@ class QuickView(QWidget):
         if not (0 <= index < len(self._find_hits)) or self._find_scroll is None:
             return
         hit = self._find_hits[index]
+        if isinstance(self._find_scroll, TextView):
+            self._find_scroll.scroll_to(hit)
+            return
         page, rects = hit.get("page", 0), hit.get("rects") or []
         if not rects or not 0 <= page < len(self._pdf_labels):
             return
@@ -3045,6 +3155,9 @@ class QuickView(QWidget):
         break — so the overlay is told the span belonging to the current
         match rather than a single index.
         """
+        if isinstance(self._find_scroll, TextView):
+            self._find_scroll.set_matches(self._find_hits, self._find_at)
+            return
         per_page = {}
         current = {}
         for i, hit in enumerate(self._find_hits):
@@ -3480,13 +3593,18 @@ class QuickView(QWidget):
         self.set_panel_size(int(avail.width() * 0.5), int(avail.height() * 0.75))
 
     def _show_text_widget(self, text: str, spans=(), styles=()):
-        edit = QPlainTextEdit()
-        edit.setReadOnly(True)
-        edit.setPlainText(text)
-        edit.setFrameShape(QFrame.NoFrame)
+        edit = TextView(text)
         if spans and styles:
             self._paint_spans(edit, spans, styles)
-        self.content.addWidget(edit)
+        holder = QWidget()
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self._find_bar = self._build_find_bar()
+        self._find_scroll = edit
+        lay.addWidget(self._find_bar)
+        lay.addWidget(edit, 1)
+        self.content.addWidget(holder)
         self._size_for_text()
 
     @staticmethod
@@ -3617,10 +3735,7 @@ class QuickView(QWidget):
         head.setPixmap(icon.pixmap(96, 96))
         sub = QLabel(f"{len(entries)} items")
         sub.setAlignment(Qt.AlignCenter)
-        body = QPlainTextEdit()
-        body.setReadOnly(True)
-        body.setPlainText(listing)
-        body.setFrameShape(QFrame.NoFrame)
+        body = TextView(listing)
         lay.addWidget(head)
         lay.addWidget(sub)
         lay.addWidget(body, 1)
@@ -3708,10 +3823,7 @@ class QuickView(QWidget):
             )
         sub = QLabel(summary)
         sub.setAlignment(Qt.AlignCenter)
-        body = QPlainTextEdit()
-        body.setReadOnly(True)
-        body.setPlainText("\n".join(rows))
-        body.setFrameShape(QFrame.NoFrame)
+        body = TextView("\n".join(rows))
         lay.addWidget(head)
         lay.addWidget(sub)
         lay.addWidget(body, 1)

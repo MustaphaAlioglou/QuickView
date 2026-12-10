@@ -27,9 +27,9 @@ just like Quick Look on a multi-file selection.
   Chromium's own renderer sandbox instead. The daemon holds the window, the
   socket and the cache, and no decoder at all.
 - **← / →** walks the folder, or pages through a multi-file selection.
-- **Find in PDFs and books.** **Ctrl+F** searches the text and highlights
+- **Find in PDFs, books and text files.** **Ctrl+F** searches the text and highlights
   matches in place; **Enter** / **Shift+Enter** step through them. Phrases
-  work, including across line breaks.
+  work, including across line breaks in PDFs and books.
 - **Contents sidebar.** The **☰** button top left lists a PDF's bookmarks, a
   book's chapters or a Markdown file's headings — nested and with page
   numbers; clicking one jumps to that heading, not merely to the page it is
@@ -87,7 +87,7 @@ just like Quick Look on a multi-file selection.
 | HTML                | Rendered page (JS off, network blocked) — titlebar button flips to source view |
 | Video / audio       | Plays inline with a seek bar               |
 | Markdown            | Rendered pages with a headings sidebar — titlebar button flips to the highlighted source |
-| Text / code / CSV   | Monospace view with syntax highlighting (first 1 MiB) |
+| Text / code / CSV   | Monospace view with syntax highlighting, Ctrl+F (first 1 MiB) |
 | Archives (zip, rar, 7z, tar…) | Contents listing with sizes — nothing is extracted |
 | Spreadsheets (xlsx, xlsm, ods) | A table per sheet, with tabs along the bottom |
 | Old Excel workbooks (xls) | The same table and tabs, converted by LibreOffice when it is installed; the metadata card otherwise |
@@ -104,7 +104,8 @@ just like Quick Look on a multi-file selection.
 | Space / Esc / Q | Close the preview                         |
 | ← / →           | Previous / next file — pages through the selection if several files were passed, otherwise folder siblings |
 | Enter           | Open the file in its default application  |
-| Ctrl+F          | Find text in a PDF, words or phrases — Enter and Shift+Enter step through matches, Esc closes |
+| Ctrl+F          | Find text in a PDF, book, or text or code file — Enter and Shift+Enter step through matches, Esc closes |
+| Ctrl+scroll     | Zoom the text in text and code previews; the size is remembered, and a reset button shows briefly after each change |
 | Ctrl+Q          | Quit the background daemon entirely       |
 
 ## Syntax highlighting

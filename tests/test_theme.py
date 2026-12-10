@@ -24,8 +24,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication  # noqa: E402
-from PySide6.QtGui import QColor, QPalette  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QFontInfo, QPalette, QWheelEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 _app = QApplication.instance() or QApplication([sys.argv[0]])
@@ -153,6 +153,85 @@ class ThemedWindow(BuildsWindows, unittest.TestCase):
         for name in THEMES:
             with self.subTest(theme=name):
                 self.build(name)._build_find_bar()
+
+    def test_ctrl_scroll_zooms_text_and_is_remembered(self):
+        # A font-size for QPlainTextEdit in the panel stylesheet breaks this.
+        def scroll(edit, delta, modifiers=Qt.ControlModifier):
+            pos = QPointF(20, 20)
+            QApplication.sendEvent(edit.viewport(), QWheelEvent(
+                pos, pos, QPoint(), QPoint(0, delta), Qt.NoButton,
+                modifiers, Qt.NoScrollPhase, False,
+            ))
+
+        for name in THEMES:
+            with self.subTest(theme=name), \
+                    tempfile.TemporaryDirectory() as data, \
+                    patch.object(quickview, "DATA_DIR", data):
+                window = self.build(name)
+
+                def preview():
+                    window._clear_widgets()
+                    window._show_text_widget("some text")
+                    edit = window.content.currentWidget().findChild(
+                        quickview.TextView)
+                    edit.ensurePolished()
+                    return edit
+
+                edit = preview()
+                normal = edit.font().pointSizeF()
+                self.assertEqual(QFontInfo(edit.font()).pixelSize(), 12)
+                scroll(edit, 120, Qt.NoModifier)
+                self.assertTrue(edit.reset_btn.isHidden())
+                scroll(edit, 120)
+                zoomed = edit.font().pointSizeF()
+                self.assertGreater(zoomed, normal)
+                self.assertFalse(edit.reset_btn.isHidden())
+                edit._reset_timer.timeout.emit()
+                self.assertTrue(edit.reset_btn.isHidden())
+
+                edit = preview()
+                self.assertEqual(edit.font().pointSizeF(), zoomed)
+                self.assertTrue(edit.reset_btn.isHidden())
+                scroll(edit, 120 * 1000)
+                self.assertEqual(edit.font().pointSizeF(), edit.MAX_PT)
+                edit._state.sync()
+                self.assertTrue(os.path.exists(os.path.join(data, "state.ini")))
+                edit.reset_btn.click()
+                self.assertEqual(edit.font().pointSizeF(), normal)
+                self.assertTrue(edit.reset_btn.isHidden())
+                self.assertEqual(preview().font().pointSizeF(), normal)
+
+                edit._state.setValue("text_pt", "junk")
+                self.assertEqual(preview().font().pointSizeF(), normal)
+
+    def test_find_in_text(self):
+        window = self.build("quicklook")
+        window._show_text_widget("Foo bar\nnothing\nfoo(a.b) FOO\n")
+        edit = window._find_scroll
+        window.open_find()
+
+        def find(query):
+            window._find_input.setText(query)
+            window._find_submit()
+            return window._find_label.text(), len(edit.extraSelections())
+
+        self.assertEqual(find("foo"), ("1 / 3", 3))
+        window._find_step(+1)
+        self.assertEqual(window._find_label.text(), "2 / 3")
+        self.assertEqual(edit.textCursor().blockNumber(), 2)
+        window._find_step(-1)
+        window._find_step(-1)  # wraps to the last
+        self.assertEqual(window._find_label.text(), "3 / 3")
+        self.assertEqual(find("a.b"), ("1 / 1", 1))  # literal, not a pattern
+        self.assertEqual(find("a.c"), ("no matches", 0))
+        with patch.object(quickview, "TEXT_MAX_MATCHES", 2):
+            self.assertEqual(find("foo"), ("1 / 2+", 2))
+            window._find_step(+1)
+            self.assertEqual(window._find_label.text(), "2 / 2+")
+        window.close_find()
+        self.assertEqual(edit.extraSelections(), [])
+        window._clear_widgets()
+        window.open_find()  # nothing searchable is open: must not raise
 
     def test_the_close_button_swaps_sides(self):
         left = self.build("quicklook").titlebar
