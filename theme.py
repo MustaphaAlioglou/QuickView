@@ -74,6 +74,10 @@ QUICKLOOK = {
     "scroll_handle": "#4a4a51",
     "slider_groove": "#454548",
     "slider_handle": "#e8e8ea",
+    # States the rich views flag: an unusual archive member, a valid file.
+    "warn": "#e8a33d",
+    "warn_bg": "#3a3021",
+    "ok": "#5fc47a",
     # Geometry, and where the close button goes. Quick Look puts it top
     # left, which is the one piece of this that is layout rather than paint.
     "radius_panel": "12px",
@@ -118,7 +122,7 @@ def breeze(palette) -> dict:
     picked — instead of being a second hardcoded theme that happens to look
     like today's Breeze.
     """
-    from PySide6.QtGui import QPalette
+    from PySide6.QtGui import QColor, QPalette
 
     role = QPalette.ColorRole
     group = QPalette.ColorGroup
@@ -179,6 +183,10 @@ def breeze(palette) -> dict:
         "scroll_handle": _hex(_mix(win, text, 0.35)),
         "slider_groove": _hex(mid),
         "slider_handle": _hex(highlight),
+
+        "warn": "#f67400",
+        "warn_bg": _hex(_mix(win, QColor("#f67400"), 0.16)),
+        "ok": "#27ae60",
 
         # Breeze is a squarer look than Quick Look's: 3px on controls, a
         # small radius on the window, and the close button on the right

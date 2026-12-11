@@ -77,7 +77,7 @@ just like Quick Look on a multi-file selection.
 
 | Type                | How                                        |
 |---------------------|--------------------------------------------|
-| Images (PNG, JPG, WebP, SVG, …) | Scaled to fit, shows dimensions |
+| Images (PNG, JPG, WebP, SVG, …) | Scaled to fit in the preview shell; stats bar (dimensions, format, megapixels, colour mode, size) and metadata sidebar with EXIF/camera details |
 | Photoshop (PSD, PSB) | The flattened composite, scaled to fit — no layer is parsed |
 | Krita / OpenRaster (KRA, ORA) | The flattened composite stored in the file |
 | Animated GIFs       | Played inline                              |
@@ -85,16 +85,18 @@ just like Quick Look on a multi-file selection.
 | Illustrator (AI)    | Rendered as the PDF it is, in the same page view |
 | EPUB books          | Laid out as pages, Ctrl+F, chapter sidebar with page numbers |
 | HTML                | Rendered page (JS off, network blocked) — titlebar button flips to source view |
-| Video / audio       | Plays inline with a seek bar               |
-| Markdown            | Rendered pages with a headings sidebar — titlebar button flips to the highlighted source |
-| Text / code / CSV   | Monospace view with syntax highlighting (first 1 MiB) |
-| Archives (zip, rar, 7z, tar…) | Contents listing with sizes — nothing is extracted |
+| Video / audio       | Plays inline with a seek bar, loop toggle, speed menu and mute; audio shows embedded cover art and track tags; **Tracks** lists every video, audio and subtitle track (codec, language, resolution, channels, flags), chapters, container tags and audio metadata, read by ffprobe in the jail |
+| Markdown            | Rich HTML view (local images, clickable links, copyable syntax-highlighted code blocks, GitHub alerts, task lists, tables); stats bar (words, reading time, images, encoding, size), contents in the sidebar, **Formatted / Source** switch (or Ctrl+U) |
+| JSON                | Collapsible tree with typed, coloured values; stats (nodes, depth, top-level keys, validity), the selection's `$.path` with copy, counts by type and by level; **Tree / Source**. Invalid JSON opens the source with the error position |
+| CSV / TSV           | Table whose column headers show type, range and a histogram (or the commonest values); delimiter and header row detected; per-column details in the sidebar; **Table / Source** |
+| Text / code         | Line-numbered, syntax-highlighted source (first 1 MiB); stats bar (language, lines, encoding, line endings, size), an outline of classes and functions that jumps to the line, indentation, longest line and comment counts |
+| Archives (zip, rar, 7z, tar…) | Tree or flat list with size, packed size and space saved; a warning for members with an extreme expansion ratio and for encrypted entries; contents breakdown and format details in the sidebar. Double-click or Enter previews a file inside (that one member is read in the jail into a private tmpfs copy) — nothing is extracted next to the archive |
 | Spreadsheets (xlsx, xlsm, ods) | A table per sheet, with tabs along the bottom |
 | Old Excel workbooks (xls) | The same table and tabs, converted by LibreOffice when it is installed; the metadata card otherwise |
 | Office docs (docx, odt)  | Laid out as pages, like a PDF — exactly as LibreOffice lays them out when it is installed |
 | Slide decks (pptx, ppsx, odp) | A page per slide with LibreOffice; without it, the thumbnail the deck embeds, with its text a button away |
 | Legacy office (doc, ppt, rtf) | Laid out as pages by LibreOffice when it is installed; the metadata card otherwise |
-| Folders             | Item count and contents listing            |
+| Folders             | **Grid** with image thumbnails (decoded in the jail from a read-only folder descriptor; symlinks and paths are refused), sortable **List**, or expandable **Tree**; stats (items, folders, total size, kinds, modified), what's inside by size, largest and newest files. Double-click or Enter previews an item without resizing the window, Backspace returns |
 | Everything else     | Icon, type, size and modified date         |
 
 ## Keys (while the preview is open)
@@ -103,7 +105,10 @@ just like Quick Look on a multi-file selection.
 |-----------------|-------------------------------------------|
 | Space / Esc / Q | Close the preview                         |
 | ← / →           | Previous / next file — pages through the selection if several files were passed, otherwise folder siblings |
-| Enter           | Open the file in its default application  |
+| Enter           | Open the file in its default application — in an archive listing, preview the selected file |
+| Backspace       | Back to the folder or archive a file was opened from |
+| Menu key        | Options menu (also the ⋯ button): Open With, copy, reveal, extract, rendered/source… |
+| Ctrl+U          | Markdown and HTML: rendered ⇄ source      |
 | Ctrl+F          | Find text in a PDF, words or phrases — Enter and Shift+Enter step through matches, Esc closes |
 | Ctrl+Q          | Quit the background daemon entirely       |
 

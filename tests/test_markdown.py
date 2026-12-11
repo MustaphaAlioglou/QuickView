@@ -143,6 +143,18 @@ class Pages(unittest.TestCase):
                 self.assertFalse(img.isNull())
                 self.assertEqual(QColor(img.pixel(2, 2)).name(), palette["bg"])
 
+    def test_tiles_are_one_continuous_strip(self):
+        # Full-height tiles until the last, which stops where the text
+        # does instead of padding out a page of empty background.
+        page_w = 400
+        page_h = int(page_w * renderers.PAGE_RATIO)
+        tiles = render("# Head\n\n" + ("Long paragraph. " * 200 + "\n\n") * 6,
+                       page_w=page_w)
+        heights = [QImage.fromData(png).height() for _info, png in tiles]
+        self.assertGreater(len(heights), 1)
+        self.assertTrue(all(h == page_h for h in heights[:-1]))
+        self.assertLess(heights[-1], page_h)
+
     def test_pages_stop_at_the_cap(self):
         pages = render("# Head\n\n" + ("Long paragraph. " * 400 + "\n\n") * 8,
                        max_pages=2)
@@ -210,6 +222,47 @@ class Contents(unittest.TestCase):
     def test_code_that_looks_like_a_heading_is_not_one(self):
         entries = self.headings("# Real\n\n```sh\n# not a heading\n```\n")
         self.assertEqual([e["title"] for e in entries], ["Real"])
+
+
+class CodeHighlighting(unittest.TestCase):
+    def build(self, text: str, style: str = "native"):
+        doc = QTextDocument()
+        doc.setMarkdown(text, GITHUB)
+        renderers._theme_markdown(doc, renderers.book_theme("paper"))
+        renderers._highlight_markdown_code(doc, style)
+        return doc
+
+    def colour_of(self, doc, word: str) -> str:
+        block = doc.begin()
+        while block.isValid():
+            for fragment in renderers._fragments(block):
+                if fragment.text().strip() == word:
+                    return fragment.charFormat().foreground().color().name()
+            block = block.next()
+        return None
+
+    def test_a_fence_with_a_language_is_coloured(self):
+        doc = self.build("```python\ndef f():\n    return 1\n```\n")
+        self.assertNotEqual(self.colour_of(doc, "def"),
+                            self.colour_of(doc, "f"))
+
+    def test_a_multi_line_token_colours_every_line(self):
+        doc = self.build('```python\nx = """one\ntwo"""\n```\n')
+        self.assertIsNotNone(self.colour_of(doc, 'two"""'))
+        self.assertEqual(self.colour_of(doc, 'two"""'),
+                         self.colour_of(doc, '"""one'))
+
+    def test_the_block_takes_the_style_background(self):
+        from pygments.styles import get_style_by_name
+
+        doc = self.build("```\nplain\n```\n")
+        bg = doc.begin().blockFormat().background().color().name()
+        self.assertEqual(bg, QColor(get_style_by_name("native").background_color).name())
+
+    def test_prose_is_left_alone(self):
+        doc = self.build("def is just a word here.\n")
+        self.assertEqual(self.colour_of(doc, "def is just a word here."),
+                         renderers.book_theme("paper")["fg"])
 
 
 class CodeWrapping(unittest.TestCase):

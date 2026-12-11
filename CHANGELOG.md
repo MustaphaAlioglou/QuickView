@@ -5,6 +5,78 @@ project has no version tags yet, so entries are dated.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 
+## 2026-12-12
+
+### Added
+
+- **Options menu (⋯) in the titlebar, also on the Menu key.** Built from
+  what is showing: rendered/source switch for Markdown and HTML, Find,
+  the contents sidebar, line wrap for text, Open With (installed apps for
+  the type, default first), Edit in Text Editor, Extract Here / Extract
+  To… for archives (via Ark), Set as Wallpaper for images, Copy
+  Contents / Image / File / Path, Show in File Manager and Open Terminal
+  Here. `QUICKVIEW_EDITOR` picks the editor; otherwise the first of
+  kate, kwrite, code, zed.
+- **Archives are browsable.** The listing is a folder tree with sizes
+  (now including 7z/rar via `7z -slt`), and double-click or Enter on a
+  file previews it: the jail reads that one member (capped at 256 MiB)
+  and the daemon previews a private copy in the runtime directory. ← →
+  walk the archive's files, Backspace or the ‹ button goes back to the
+  listing with the same entry selected. Copies are deleted as the
+  preview moves on, except ones handed to another app or the clipboard,
+  which stay in tmpfs until logout.
+- **Ctrl+U** flips Markdown, HTML, JSON and CSV between rendered and
+  source.
+- **Fenced code in Markdown is syntax-highlighted** with `code_style`,
+  on the style's own background.
+
+- **Image metadata sidebar** (`imgmeta` op): dimensions, aspect ratio, megapixels, format, colour mode, alpha, DPI, ICC profile and EXIF camera/lens/exposure/GPS details in the shared shell.
+- **Audio metadata and playback options:** embedded cover art and title/artist/album in the player, normalized audio tags (container and stream tags) in the inspector, loop toggle in the controls bar, and playback/loop/mute/speed/copy-metadata actions in the `⋯` menu.
+- **Folder Tree mode:** expandable directory tree alongside Grid and List.
+- **Rich Markdown HTML rendering** (`mdhtml` op): local images, clickable links (external URLs, local files, `#heading` anchors), copyable syntax-highlighted code blocks (`quickview-copy:` link), GitHub alerts, task lists and styled tables in `QWebEngineView` (falls back to source when `QUICKVIEW_STRICT_SANDBOX=1`).
+- **Locked panel size** when opening items inside a folder or archive or switching view modes (Markdown/HTML/JSON/CSV).
+- **Rich views with a shared frame.** Folders, archives, source files,
+  Markdown, JSON, CSV/TSV and media now open in one layout: a stats bar
+  along the top with a view switch (Grid | List, Tree | Flat list,
+  Formatted | Source, Tree | Source, Table | Source, Play | Tracks), an
+  inspector on the right that remembers whether it was open, and a status
+  line. New module `views.py` holds the furniture; it draws only numbers
+  the jail (or a directory listing) worked out.
+- **Folder view:** icon grid with thumbnails or a sortable list; total size,
+  breakdown by kind, largest and newest files from a bounded background
+  walk (60,000 entries or 2.5 s, reported as partial past that).
+  Thumbnails come from a new `thumbs` worker op that gets the folder as a
+  descriptor and opens names inside it with `O_NOFOLLOW`.
+- **Archive view:** packed size and saved columns, an expansion-ratio
+  warning, encrypted entries flagged, format/method/ZIP64/solid/comment in
+  the inspector, and a flat list mode.
+- **Source view:** line numbers, current-line highlight, outline of
+  classes and functions (imports folded into one row) that jumps to the
+  line, and file facts: encoding, line endings, indentation, longest line,
+  comment lines.
+- **JSON tree** (`json` op) and **CSV/TSV table** with per-column
+  statistics and histograms (`csv` op), both parsed in the jail.
+- **Media tracks** from ffprobe in the jail (`probe` op).
+
+### Changed
+
+- **Modern scrollbars and headers everywhere:** a thin rounded thumb with
+  no track or arrows, and flat column headers, replace the desktop style's
+  in every view.
+- The jail now sees `/etc/ld.so.cache` (read-only) so binaries whose
+  libraries are found through `/etc/ld.so.conf.d` load — ffprobe needs it
+  for Fedora's pipewire `libjack`.
+- **Markdown renders as one continuous scroll** instead of separate
+  pages: the document is laid out unpaginated and sent as seamless tiles,
+  the last one cut where the text ends. The title no longer shows a page
+  count. Old paged renders are not reused from the cache.
+
+### Fixed
+
+- A sandbox or media job whose file could not be opened raised NameError
+  in its deferred error callback (Python unbinds an `except` variable when
+  the block ends) and never finished, leaving "Loading preview…" up.
+
 ## 2026-10-07
 
 ### Added

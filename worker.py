@@ -105,7 +105,10 @@ def main() -> int:
 
     job, fd = recv_request(sock)
     src = QFile()
-    if not src.open(fd, QIODevice.OpenModeFlag.ReadOnly):
+    # A folder arrives as a directory descriptor, which QFile will not open;
+    # the "thumbs" op reads files relative to it instead.
+    if job.get("op") != "thumbs" and not src.open(
+            fd, QIODevice.OpenModeFlag.ReadOnly):
         send(sock, json.dumps({"ok": False, "error": "cannot open fd"}).encode())
         return 1
 
@@ -177,6 +180,40 @@ def main() -> int:
             send(sock, json.dumps(
                 renderers.list_archive(fd, job.get("name", ""))
             ).encode())
+        elif op == "imgmeta":
+            header(1)
+            send(sock, json.dumps(
+                renderers.image_metadata(fd, job.get("name", ""))).encode())
+        elif op == "probe":
+            header(1)
+            send(sock, json.dumps(renderers.probe_media(fd)).encode())
+        elif op == "csv":
+            header(1)
+            send(sock, json.dumps(
+                renderers.delimited_table(fd, job.get("name", ""))).encode())
+        elif op == "json":
+            header(1)
+            send(sock, json.dumps(renderers.json_tree(fd)).encode())
+        elif op == "thumbs":
+            names = job.get("names") or []
+            if not isinstance(names, list):
+                raise RuntimeError("names must be a list")
+            names = names[:renderers.FOLDER_THUMB_MAX]
+            header(len(names))
+            for thumb in renderers.folder_thumbs(fd, names, job.get("size", 160)):
+                # Zero length is the end-of-stream marker, so a file that
+                # could not be read is one NUL byte instead.
+                send(sock, thumb or b"\0")
+        elif op == "member":
+            # One archive member's bytes, chunked to stay under the
+            # daemon's frame cap. Read whole first: the header has to say
+            # how many frames follow, and a failure must come before it.
+            data = renderers.read_archive_member(fd, job.get("member", ""))
+            chunk = 4 * 1024 * 1024
+            parts = [data[i:i + chunk] for i in range(0, len(data), chunk)]
+            header(len(parts))
+            for part in parts:
+                send(sock, part)
         elif op == "epub":
             # Page images like the office path, but the header carries the
             # book's table of contents as well: the chapters are a property
@@ -199,6 +236,13 @@ def main() -> int:
                 send(sock, png)
             if first:
                 raise RuntimeError("no pages laid out")
+        elif op == "mdhtml":
+            header(1)
+            send(sock, json.dumps(renderers.markdown_html(
+                fd, job.get("name", ""),
+                job.get("theme", renderers.DEFAULT_BOOK_THEME),
+                job.get("style", "native"),
+            )).encode())
         elif op == "markdown":
             # Page images, like the office and epub paths: Qt's Markdown
             # parser runs in here, and the daemon only ever sees pixels.
@@ -208,6 +252,7 @@ def main() -> int:
                 job.get("start", 0),
                 job.get("theme", renderers.DEFAULT_BOOK_THEME),
                 job.get("scale", 1.0),
+                job.get("style", "one-dark"),
             ):
                 if first:
                     # The headings travel with the pages, as a book's

@@ -33,7 +33,10 @@ HIGHLIGHT_MAX_BYTES = 256 * 1024
 
 # An archive listing is a preview, not a file manager: enough entries to see
 # what is in there, and a count for the rest.
-ARCHIVE_MAX_ENTRIES = 500
+ARCHIVE_MAX_ENTRIES = 5000
+# A member pulled out of an archive to preview it. Held in memory in the
+# jail and then in a private tmpfs, so it is bounded like everything else.
+ARCHIVE_MEMBER_MAX = 256 * 1024 * 1024
 # Nothing here decompresses an entry, so a zip bomb is inert — except in the
 # office path, which does read one XML member. That read is bounded by this.
 OFFICE_MAX_MEMBER_BYTES = 16 * 1024 * 1024
@@ -46,7 +49,7 @@ PAGE_RATIO = 297 / 210
 # does not exist inside the jail.
 ARCHIVE_TOOLS = (
     ("/usr/bin/bsdtar", ["-tf"]),
-    ("/usr/bin/7z", ["l", "-ba", "-slt"]),
+    ("/usr/bin/7z", ["l", "-slt"]),
     ("/usr/bin/unrar", ["lb"]),
 )
 
@@ -1084,6 +1087,75 @@ _SHEBANG_ALIASES = {
 _SHEBANG_DENY = frozenset({"v"})
 
 
+OUTLINE_MAX_SYMBOLS = 800
+
+
+def _outline_kind(ttype) -> str:
+    """One letter for a definition token, "" for anything else."""
+    from pygments.token import Name
+
+    if ttype in Name.Class:
+        return "C"
+    if ttype in Name.Function:
+        return "f"
+    if ttype in Name.Namespace:
+        return "N"
+    return ""
+
+
+def text_stats(raw: bytes, text: str) -> dict:
+    """Encoding, line endings, indentation and widths of a text file."""
+    from collections import Counter
+
+    if raw.startswith(b"\xef\xbb\xbf"):
+        encoding = "UTF-8 BOM"
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "UTF-16"
+    else:
+        try:
+            raw.decode("utf-8")
+            encoding = "ASCII" if raw.isascii() else "UTF-8"
+        except UnicodeDecodeError as exc:
+            # A cut at the size limit can split a character; only an error
+            # before the last few bytes means the file is not UTF-8.
+            encoding = "UTF-8" if exc.start >= len(raw) - 3 else "Not UTF-8"
+    crlf = raw.count(b"\r\n")
+    lf = raw.count(b"\n") - crlf
+    cr = raw.count(b"\r") - crlf
+    kinds = [name for name, n in (("CRLF", crlf), ("LF", lf), ("CR", cr)) if n]
+    endings = kinds[0] if len(kinds) == 1 else ("Mixed" if kinds else "None")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    longest = max((len(line.expandtabs(4)) for line in lines), default=0)
+    tabs = spaces = 0
+    steps = Counter()
+    previous = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        lead = line[:len(line) - len(line.lstrip())]
+        if lead.startswith("\t"):
+            tabs += 1
+        elif lead:
+            spaces += 1
+        width = len(lead.expandtabs(4))
+        if width > previous and not lead.startswith("\t"):
+            steps[width - previous] += 1
+        previous = width
+    if tabs > spaces:
+        indent = "Tabs"
+    elif steps:
+        step = steps.most_common(1)[0][0]
+        indent = f"{step} space" + ("" if step == 1 else "s")
+    else:
+        indent = "None"
+    blank = sum(1 for line in lines if not line.strip())
+    return {"encoding": encoding, "endings": endings, "lines": len(lines),
+            "longest": longest, "indent": indent, "blank_lines": blank,
+            "words": len(text.split())}
+
+
 def _shebang_lexer(text: str):
     """The lexer a `#!` line names, or None.
 
@@ -1154,14 +1226,18 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
     data = source.read(limit + 1) if hasattr(source, "read") else open(source, "rb").read(limit + 1)
     data = bytes(data)
     truncated = len(data) > limit
-    text = data[:limit].decode("utf-8", errors="replace")
+    raw = data[:limit]
+    text = raw.decode("utf-8", errors="replace")
+    stats = text_stats(raw, text)
     # Normalised here, before anything measures an offset: the daemon's
     # QTextDocument stores "\n" line ends, so lexing "\r\n" text would put
     # every span one character further off with each line.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text.startswith("\ufeff"):
+        text = text[1:]
 
     out = {"text": text, "truncated": truncated, "spans": [], "styles": [],
-           "lexer": None}
+           "lexer": None, "stats": stats, "outline": []}
     if len(text) > HIGHLIGHT_MAX_BYTES:
         return out
     try:
@@ -1194,6 +1270,10 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
 
     default = style.style_for_token(Token.Text).get("color")
     palette, styles, spans = {}, [], []
+    outline, comment_lines, code_lines = [], set(), set()
+    import_lines = set()
+    line_no = 1
+    line_start = 0
     # style_for_token() walks the token hierarchy on every call, which costs
     # more than the lexing does; there are only a handful of distinct token
     # types in a file, so ask once each.
@@ -1201,6 +1281,25 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
     pos = 0
     for ttype, value in lex(text, lexer):
         length = len(value)
+        # Outline and comment counts ride on the same pass: the lexer
+        # already knows which names are definitions and what is a comment.
+        if value.strip():
+            if ttype in Token.Comment:
+                comment_lines.update(range(line_no, line_no + value.count("\n") + 1))
+            else:
+                code_lines.add(line_no)
+            kind = _outline_kind(ttype)
+            indent = len(text[line_start:pos]) - len(text[line_start:pos].lstrip())
+            if kind == "N":
+                # Imports are one row, not a row per dotted fragment.
+                if indent == 0:
+                    import_lines.add(line_no)
+            elif kind and len(outline) < OUTLINE_MAX_SYMBOLS:
+                outline.append([kind, value.strip()[:120], line_no, indent])
+        newlines = value.count("\n")
+        if newlines:
+            line_no += newlines
+            line_start = pos + value.rfind("\n") + 1
         colour = colour_of.get(ttype)
         if colour is None:
             colour = colour_of[ttype] = style.style_for_token(ttype).get("color") or ""
@@ -1216,6 +1315,12 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
         pos += length
 
     out["spans"], out["styles"], out["lexer"] = spans, styles, lexer.name
+    if import_lines:
+        outline.insert(0, ["I", f"Imports · {len(import_lines)}",
+                           min(import_lines), 0])
+    out["outline"] = outline
+    # A line counts as a comment only when it has nothing else on it.
+    stats["comment_lines"] = len(comment_lines - code_lines)
     return out
 
 
@@ -1253,10 +1358,21 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
             with zipfile.ZipFile(fh) as zf:
                 infos = zf.infolist()
                 out["tool"] = "zipfile"
+                out["format"] = "ZIP"
+                methods = {i.compress_type for i in infos if not i.is_dir()}
+                out["method"] = ", ".join(sorted(
+                    _ZIP_METHODS.get(m, f"method {m}") for m in methods))
+                out["comment"] = zf.comment.decode("utf-8", "replace")[:500]
+                out["zip64"] = any(
+                    i.file_size >= 0xFFFFFFFF or i.compress_size >= 0xFFFFFFFF
+                    or i.header_offset >= 0xFFFFFFFF for i in infos)
                 out["count"] = len(infos)
                 out["total"] = sum(i.file_size for i in infos)
+                # [name, size, is_dir, packed, encrypted]
                 out["entries"] = [
-                    [i.filename, i.file_size] for i in infos[:max_entries]
+                    [i.filename, i.file_size, int(i.is_dir()),
+                     i.compress_size, int(bool(i.flag_bits & 0x1))]
+                    for i in infos[:max_entries]
                 ]
                 out["truncated"] = len(infos) > max_entries
                 return out
@@ -1271,10 +1387,18 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
                         break          # members costs a full scan
                     members.append(member)
                 out["tool"] = "tarfile"
+                out["format"] = "TAR"
+                compression = getattr(tf, "fileobj", None)
+                out["method"] = {
+                    "GzipFile": "gzip", "BZ2File": "bzip2", "LZMAFile": "xz",
+                }.get(type(compression).__name__, "")
                 out["count"] = len(members)
                 out["total"] = sum(m.size for m in members)
                 out["count_exact"] = not capped
-                out["entries"] = [[m.name, m.size] for m in members[:max_entries]]
+                out["entries"] = [
+                    [m.name, m.size, int(m.isdir())]
+                    for m in members[:max_entries]
+                ]
                 out["truncated"] = capped or len(members) > max_entries
                 return out
         except tarfile.TarError:
@@ -1301,24 +1425,693 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
             continue
         out["tool"] = os.path.basename(tool)
         out["count"] = len(names)
-        out["entries"] = [[n, None] for n in names[:max_entries]]
+        out["entries"] = [list(n) for n in names[:max_entries]]
+        sizes = [n[1] for n in names if isinstance(n[1], int)]
+        out["total"] = sum(sizes)
+        if tool.endswith("7z"):
+            out.update(_7z_archive_info(proc.stdout))
         out["truncated"] = len(names) > max_entries
         return out
 
     raise RuntimeError("no archive lister available for this format")
 
 
+# How each external tool writes one member to stdout. The archive is read
+# through /dev/fd like the listing; "--" keeps a member named "-x" a name.
+ARCHIVE_EXTRACTORS = (
+    ("/usr/bin/bsdtar", lambda src, name: ["-xOf", src, "--", name]),
+    ("/usr/bin/7z", lambda src, name: ["x", "-so", "-y", src, "--", name]),
+    ("/usr/bin/unrar", lambda src, name: ["p", "-inul", "-y", src, name]),
+)
+
+
+def read_archive_member(fd: int, member: str,
+                        limit: int = ARCHIVE_MEMBER_MAX) -> bytes:
+    """The bytes of one archive member, for previewing it on its own.
+
+    Nothing is written anywhere in here: the jail has no filesystem to
+    write to, so the member comes back as bytes and the daemon decides
+    where it lives. Reads stop at limit + 1, so a member that inflates to
+    terabytes costs one limit's worth of memory and an error.
+    """
+    import os
+    import subprocess
+    import tarfile
+    import zipfile
+
+    if not member or "\0" in member:
+        raise RuntimeError("no member named")
+
+    def capped(fh) -> bytes:
+        data = fh.read(limit + 1)
+        if len(data) > limit:
+            raise RuntimeError("member is too large to preview")
+        return data
+
+    with _rewound(fd) as fh:
+        if zipfile.is_zipfile(fh):
+            fh.seek(0)
+            with zipfile.ZipFile(fh) as zf:
+                with zf.open(member) as src:
+                    return capped(src)
+        fh.seek(0)
+        try:
+            with tarfile.open(fileobj=fh, mode="r:*") as tf:
+                info = tf.getmember(member)
+                if not info.isfile():
+                    raise RuntimeError("not a regular file")
+                src = tf.extractfile(info)
+                if src is None:
+                    raise RuntimeError("not a regular file")
+                return capped(src)
+        except tarfile.TarError:
+            pass
+
+    for tool, argv in ARCHIVE_EXTRACTORS:
+        if not os.path.exists(tool):
+            continue
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            proc = subprocess.Popen(
+                [tool] + argv("/dev/fd/%d" % fd, member),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                pass_fds=(fd,),
+            )
+        except OSError:
+            continue
+        try:
+            data = capped(proc.stdout)
+        finally:
+            proc.kill()
+            proc.wait()
+        if data or proc.returncode == 0:
+            return data
+    raise RuntimeError("no extractor could read this member")
+
+
+JSON_MAX_BYTES = 16 * 1024 * 1024
+JSON_MAX_NODES = 20000
+JSON_MAX_STRING = 2000
+
+
+def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
+              max_nodes: int = JSON_MAX_NODES) -> dict:
+    """A JSON document as a bounded tree plus counts, for the tree view.
+
+    A node is [type, key, value, child_count, children]: value is the
+    scalar (strings cut at JSON_MAX_STRING) or None for a container, and
+    children is a list of nodes. The counts describe the whole document;
+    the tree stops at max_nodes, and "truncated" says when it did.
+    """
+    import json
+
+    with _rewound(fd) as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise RuntimeError("too large for the tree view")
+    text = data.decode("utf-8", errors="replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    try:
+        doc = json.loads(text)
+    except ValueError as exc:
+        return {"valid": False, "error": exc.msg if hasattr(exc, "msg") else str(exc),
+                "line": getattr(exc, "lineno", None),
+                "column": getattr(exc, "colno", None)}
+    except RecursionError:
+        return {"valid": False, "error": "nested too deeply to read"}
+
+    def kind(value):
+        if isinstance(value, dict):
+            return "object"
+        if isinstance(value, list):
+            return "array"
+        if isinstance(value, str):
+            return "string"
+        if isinstance(value, bool):
+            return "boolean"
+        if value is None:
+            return "null"
+        return "number"
+
+    by_type, by_level = {}, {}
+    emitted = 0
+    truncated = False
+    depth = 0
+    root = [kind(doc), None, None, 0, []]
+    stack = [(doc, root, 0)]
+    while stack:
+        value, node, level = stack.pop()
+        t = node[0]
+        by_type[t] = by_type.get(t, 0) + 1
+        by_level[level] = by_level.get(level, 0) + 1
+        depth = max(depth, level)
+        if t == "object":
+            items = list(value.items())
+        elif t == "array":
+            items = list(enumerate(value))
+        else:
+            scalar = value
+            if t == "string" and len(value) > JSON_MAX_STRING:
+                scalar = value[:JSON_MAX_STRING] + "…"
+            elif t == "number" and isinstance(value, float) and (
+                    value != value or value in (float("inf"), float("-inf"))):
+                scalar = str(value)
+            node[2] = scalar
+            continue
+        node[3] = len(items)
+        pending = []
+        for key, child in items:
+            child_node = [kind(child), key, None, 0, []]
+            if emitted < max_nodes:
+                node[4].append(child_node)
+                emitted += 1
+            else:
+                truncated = True
+            pending.append((child, child_node, level + 1))
+        # Reversed so the stack pops children in document order; counting
+        # carries on past the cap, emitting does not.
+        stack.extend(reversed(pending))
+    top = len(doc) if isinstance(doc, (dict, list)) else 0
+    return {"valid": True, "tree": root, "nodes": sum(by_type.values()),
+            "depth": depth, "top": top, "by_type": by_type,
+            "by_level": {str(k): v for k, v in by_level.items()},
+            "truncated": truncated}
+
+
+DELIMITED_MAX_BYTES = 16 * 1024 * 1024
+DELIMITED_MAX_ROWS = 5000
+DELIMITED_MAX_COLS = 200
+DELIMITED_MAX_CELL = 500
+_DELIMITER_NAMES = {",": "Comma", "\t": "Tab", ";": "Semicolon", "|": "Pipe"}
+
+
+def delimited_table(fd: int, name: str) -> dict:
+    """CSV/TSV rows plus per-column statistics, for the table view.
+
+    Rows stop at DELIMITED_MAX_ROWS (the count goes on to the end), cells
+    are cut at DELIMITED_MAX_CELL, and every statistic is worked out here,
+    in the jail, from the rows that were read.
+    """
+    import csv
+    import io
+    import os
+
+    with _rewound(fd) as fh:
+        data = fh.read(DELIMITED_MAX_BYTES + 1)
+    clipped = len(data) > DELIMITED_MAX_BYTES
+    text = data[:DELIMITED_MAX_BYTES].decode("utf-8-sig", errors="replace")
+    if not text.strip():
+        raise RuntimeError("empty file")
+    ext = os.path.splitext(name)[1].lower()
+    sample = text[:65536]
+    delimiter = {".tsv": "\t", ".tab": "\t", ".psv": "|"}.get(ext)
+    if delimiter is None:
+        try:
+            delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+        except csv.Error:
+            delimiter = ","
+    csv.field_size_limit(DELIMITED_MAX_BYTES)
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    rows, total = [], 0
+    width = 0
+    try:
+        for row in reader:
+            if not row:
+                continue
+            total += 1
+            if len(rows) <= DELIMITED_MAX_ROWS:
+                row = [c[:DELIMITED_MAX_CELL] for c in row[:DELIMITED_MAX_COLS]]
+                width = max(width, len(row))
+                rows.append(row)
+    except csv.Error as exc:
+        if not rows:
+            raise RuntimeError(f"not delimited text: {exc}")
+    if not rows:
+        raise RuntimeError("no rows")
+    try:
+        header = csv.Sniffer().has_header(sample)
+    except csv.Error:
+        header = False
+    if not header and len(rows) > 1:
+        # The sniffer only votes on columns whose type it can tell apart;
+        # a first row of unique non-numbers over numbers is a header too.
+        first = rows[0]
+        header = (all(c and not _number(c) for c in first)
+                  and any(_number(c) for c in rows[1]))
+    names = rows[0] if header else []
+    body = rows[1:] if header else rows
+    data_rows = total - (1 if header else 0)
+    body = body[:DELIMITED_MAX_ROWS]
+    names = [names[i] if i < len(names) and names[i] else f"Column {i + 1}"
+             for i in range(width)]
+    columns = [_column_stats([r[i] if i < len(r) else "" for r in body])
+               for i in range(width)]
+    return {"delimiter": _DELIMITER_NAMES.get(delimiter, repr(delimiter)),
+            "header": header, "names": names, "rows": body,
+            "row_count": data_rows, "truncated": data_rows > len(body) or clipped,
+            "columns": columns}
+
+
+def _number(cell: str):
+    cell = cell.strip().replace(",", "") if cell.count(",") and "." in cell else cell.strip()
+    if not cell or cell.lower() in ("nan", "inf", "-inf", "infinity"):
+        return None
+    try:
+        return int(cell)
+    except ValueError:
+        pass
+    try:
+        return float(cell)
+    except ValueError:
+        return None
+
+
+def _date(cell: str):
+    import datetime as _dt
+
+    cell = cell.strip()
+    if len(cell) < 8 or len(cell) > 32 or not cell[:4].isdigit():
+        return None
+    try:
+        return _dt.datetime.fromisoformat(cell.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _column_stats(cells: list) -> dict:
+    """Type, range, distinct values and a histogram of one column."""
+    filled = [c for c in cells if c.strip()]
+    out = {"filled": len(filled), "empty": len(cells) - len(filled),
+           "unique": len(set(filled))}
+    if not filled:
+        out["type"] = "Empty"
+        return out
+    numbers = [_number(c) for c in filled]
+    if all(n is not None for n in numbers):
+        is_int = all(isinstance(n, int) for n in numbers)
+        out["type"] = "Integer" if is_int else "Decimal"
+        values = [float(n) for n in numbers]
+        out["min"], out["max"] = min(numbers), max(numbers)
+        out["mean"] = sum(values) / len(values)
+        out["hist"] = _histogram(values)
+        return out
+    dates = [_date(c) for c in filled]
+    if all(d is not None for d in dates):
+        out["type"] = "Date"
+        lo, hi = min(dates, key=lambda d: d.timestamp() if d.tzinfo else d.toordinal()), \
+            max(dates, key=lambda d: d.timestamp() if d.tzinfo else d.toordinal())
+        out["min"], out["max"] = lo.isoformat()[:19], hi.isoformat()[:19]
+        out["hist"] = _histogram([d.toordinal() + d.hour / 24 for d in dates])
+        return out
+    lowered = {c.strip().lower() for c in filled}
+    if lowered <= {"true", "false", "yes", "no", "0", "1"} and len(lowered) <= 2:
+        out["type"] = "Boolean"
+    else:
+        out["type"] = "Text"
+    from collections import Counter
+    common = Counter(filled).most_common(8)
+    out["top"] = [[value[:60], count] for value, count in common]
+    lengths = [len(c) for c in filled]
+    out["min_len"], out["max_len"] = min(lengths), max(lengths)
+    return out
+
+
+def _histogram(values: list, bins: int = 14) -> list:
+    lo, hi = min(values), max(values)
+    if hi == lo:
+        return [len(values)]
+    counts = [0] * bins
+    span = hi - lo
+    for v in values:
+        counts[min(int((v - lo) / span * bins), bins - 1)] += 1
+    return counts
+
+
+FFPROBE = "/usr/bin/ffprobe"
+
+
+def probe_media(fd: int) -> dict:
+    """Streams, chapters and container facts of a media file, via ffprobe.
+
+    ffprobe reads the file through /dev/fd like the archive listers do, and
+    its JSON is cut down here to the fields the tracks view shows, so the
+    daemon never holds more than a few kilobytes of somebody else's tags.
+    """
+    import json
+    import os
+    import subprocess
+
+    if not os.path.exists(FFPROBE):
+        raise RuntimeError("ffprobe is not installed")
+    os.lseek(fd, 0, os.SEEK_SET)
+    proc = subprocess.run(
+        [FFPROBE, "-v", "error", "-print_format", "json", "-show_format",
+         "-show_streams", "-show_chapters", "/dev/fd/%d" % fd],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(fd,),
+        timeout=15,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        reason = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+        raise RuntimeError("ffprobe could not read this file"
+                           + (f": {reason}" if reason else ""))
+    raw = json.loads(proc.stdout[:8 * 1024 * 1024])
+
+    def text(value, limit=200):
+        return str(value)[:limit] if value not in (None, "") else None
+
+    def num(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    streams = []
+    for st in (raw.get("streams") or [])[:64]:
+        tags = st.get("tags") or {}
+        disp = st.get("disposition") or {}
+        rate = None
+        fr = st.get("avg_frame_rate") or st.get("r_frame_rate")
+        if isinstance(fr, str) and "/" in fr:
+            a, _, b = fr.partition("/")
+            if num(a) and num(b):
+                rate = round(num(a) / num(b), 3)
+        streams.append({
+            "index": st.get("index"),
+            "type": text(st.get("codec_type"), 20),
+            "codec": text(st.get("codec_long_name") or st.get("codec_name"), 80),
+            "codec_id": text(st.get("codec_name"), 40),
+            "profile": text(st.get("profile"), 60),
+            "language": text(tags.get("language"), 20),
+            "title": text(tags.get("title") or tags.get("handler_name"), 120),
+            "width": st.get("width"), "height": st.get("height"),
+            "fps": rate,
+            "pix_fmt": text(st.get("pix_fmt"), 30),
+            "bits": st.get("bits_per_raw_sample") or st.get("bits_per_sample"),
+            "color_transfer": text(st.get("color_transfer"), 30),
+            "channels": st.get("channels"),
+            "layout": text(st.get("channel_layout"), 40),
+            "sample_rate": text(st.get("sample_rate"), 12),
+            "bit_rate": text(st.get("bit_rate"), 20),
+            "default": bool(disp.get("default")),
+            "forced": bool(disp.get("forced")),
+            "hearing_impaired": bool(disp.get("hearing_impaired")),
+            "commentary": bool(disp.get("comment")),
+            "attached_pic": bool(disp.get("attached_pic")),
+            "filename": text(tags.get("filename"), 120),
+            "mimetype": text(tags.get("mimetype"), 60),
+        })
+    fmt = raw.get("format") or {}
+    # Combine format tags and the first audio stream's tags (Vorbis/Opus put
+    # metadata on the stream rather than the container), normalizing keys.
+    merged = {}
+    for st in raw.get("streams") or []:
+        if st.get("codec_type") == "audio":
+            for k, v in (st.get("tags") or {}).items():
+                if v not in (None, ""):
+                    merged.setdefault(str(k).lower(), str(v))
+            break
+    for k, v in (fmt.get("tags") or {}).items():
+        if v not in (None, ""):
+            merged[str(k).lower()] = str(v)
+
+    def tag(*keys, limit=200):
+        for k in keys:
+            if merged.get(k):
+                return text(merged[k], limit)
+        return None
+
+    chapters = [
+        {"start": num(c.get("start_time")), "end": num(c.get("end_time")),
+         "title": text((c.get("tags") or {}).get("title"), 120)}
+        for c in (raw.get("chapters") or [])[:200]
+    ]
+    return {
+        "streams": streams, "chapters": chapters,
+        "format": text(fmt.get("format_long_name") or fmt.get("format_name"), 80),
+        "format_name": text(fmt.get("format_name"), 60),
+        "duration": num(fmt.get("duration")),
+        "bit_rate": text(fmt.get("bit_rate"), 20),
+        "title": tag("title"),
+        "artist": tag("artist", "album_artist", "albumartist"),
+        "album_artist": tag("album_artist", "albumartist"),
+        "album": tag("album"),
+        "track": tag("track", "tracknumber"),
+        "disc": tag("disc", "discnumber"),
+        "date": tag("date", "year", "creation_time"),
+        "genre": tag("genre"),
+        "composer": tag("composer"),
+        "publisher": tag("publisher", "label", "organization"),
+        "bpm": tag("bpm", "tbpm"),
+        "replaygain": tag("replaygain_track_gain"),
+        "encoder": tag("encoder", "encoded_by"),
+        "comment": tag("comment", "description", limit=300),
+    }
+
+
+FOLDER_THUMB_MAX_BYTES = 128 * 1024 * 1024
+FOLDER_THUMB_MAX = 240
+
+
+def image_metadata(fd: int, name: str) -> dict:
+    """Image dimensions, colour space and EXIF metadata, read in the jail."""
+    import os
+    from PySide6.QtCore import QFile, QIODevice
+    from PySide6.QtGui import QImageReader
+
+    out = {"format": os.path.splitext(name)[1].lstrip(".").upper() or "Image"}
+    try:
+        from PIL import ExifTags, Image
+        with _rewound(fd) as fh:
+            with Image.open(fh) as im:
+                w, h = im.size
+                out["width"] = w
+                out["height"] = h
+                out["format"] = im.format or out["format"]
+                out["mode"] = im.mode
+                out["alpha"] = im.mode in ("RGBA", "LA", "PA") or (
+                    "transparency" in im.info)
+                frames = getattr(im, "n_frames", 1)
+                if frames > 1:
+                    out["frames"] = frames
+                dpi = im.info.get("dpi")
+                if isinstance(dpi, (tuple, list)) and len(dpi) >= 2:
+                    rx, ry = round(float(dpi[0])), round(float(dpi[1]))
+                    if rx > 0 and ry > 0:
+                        out["dpi"] = f"{rx} × {ry}" if rx != ry else f"{rx}"
+                if "icc_profile" in im.info:
+                    out["icc"] = "Embedded"
+                    try:
+                        import io
+                        from PIL import ImageCms
+                        prof = ImageCms.ImageCmsProfile(
+                            io.BytesIO(im.info["icc_profile"]))
+                        desc = ImageCms.getProfileDescription(prof).strip()
+                        if desc:
+                            out["icc"] = desc[:80]
+                    except Exception:
+                        pass
+                exif = im.getexif()
+                if exif:
+                    tags = {}
+                    for k, v in exif.items():
+                        tag = ExifTags.TAGS.get(k, k)
+                        tags[tag] = v
+                    for ifd_id in (0x8769,):
+                        try:
+                            for k, v in exif.get_ifd(ifd_id).items():
+                                tags[ExifTags.TAGS.get(k, k)] = v
+                        except Exception:
+                            pass
+                    if tags.get("Make") or tags.get("Model"):
+                        make = str(tags.get("Make", "")).strip()
+                        model = str(tags.get("Model", "")).strip()
+                        cam = model if make.lower() in model.lower() else f"{make} {model}".strip()
+                        if cam:
+                            out["camera"] = cam[:80]
+                    if tags.get("LensModel"):
+                        out["lens"] = str(tags["LensModel"]).strip()[:80]
+                    dt = tags.get("DateTimeOriginal") or tags.get("DateTime")
+                    if dt:
+                        out["taken"] = str(dt).strip()[:40]
+                    exp = tags.get("ExposureTime")
+                    if exp is not None:
+                        try:
+                            val = float(exp)
+                            if 0 < val < 1:
+                                out["exposure"] = f"1/{round(1 / val)} s"
+                            elif val > 0:
+                                out["exposure"] = f"{val:g} s"
+                        except (TypeError, ValueError, ZeroDivisionError):
+                            pass
+                    fn = tags.get("FNumber")
+                    if fn is not None:
+                        try:
+                            out["aperture"] = f"f/{float(fn):g}"
+                        except (TypeError, ValueError):
+                            pass
+                    iso = tags.get("ISOSpeedRatings") or tags.get("PhotographicSensitivity")
+                    if iso is not None:
+                        if isinstance(iso, (tuple, list)) and iso:
+                            iso = iso[0]
+                        out["iso"] = str(iso)[:20]
+                    fl = tags.get("FocalLength")
+                    if fl is not None:
+                        try:
+                            out["focal"] = f"{float(fl):g} mm"
+                        except (TypeError, ValueError):
+                            pass
+                    if tags.get("Software"):
+                        out["software"] = str(tags["Software"]).strip()[:80]
+                    if tags.get("Artist"):
+                        out["artist"] = str(tags["Artist"]).strip()[:80]
+                    if tags.get("Copyright"):
+                        out["copyright"] = str(tags["Copyright"]).strip()[:100]
+                    try:
+                        gps = exif.get_ifd(0x8825)
+                        if gps and 2 in gps and 4 in gps:
+                            def dms(vals, ref):
+                                d, m, s = [float(x) for x in vals]
+                                deg = d + m / 60.0 + s / 3600.0
+                                return f"{deg:.4f}° {ref}"
+                            lat = dms(gps[2], gps.get(1, "N"))
+                            lon = dms(gps[4], gps.get(3, "E"))
+                            out["gps"] = f"{lat}, {lon}"
+                    except Exception:
+                        pass
+                return out
+    except Exception:
+        pass
+
+    os.lseek(fd, 0, os.SEEK_SET)
+    src = QFile()
+    if src.open(fd, QIODevice.OpenModeFlag.ReadOnly):
+        reader = QImageReader(src)
+        reader.setAutoTransform(True)
+        sz = reader.size()
+        if sz.isValid():
+            out["width"] = sz.width()
+            out["height"] = sz.height()
+        fmt = bytes(reader.format()).decode("ascii", "ignore").upper()
+        if fmt:
+            out["format"] = fmt
+        src.close()
+    return out
+
+
+def folder_thumbs(dir_fd: int, names: list, size: int):
+    """Yield an encoded thumbnail (or None) for each name in a folder.
+
+    The worker is given the folder as a descriptor and nothing else, so it
+    reaches each file relative to that descriptor: a name with a slash in
+    it, a symlink, or anything that is not a regular file is refused rather
+    than followed out of the folder the user is looking at.
+    """
+    import os
+    import stat
+
+    from PySide6.QtCore import QFile, QIODevice
+
+    size = min(max(int(size), 32), 512)
+    for name in list(names)[:FOLDER_THUMB_MAX]:
+        if (not isinstance(name, str) or "/" in name or "\0" in name
+                or name in ("", ".", "..")):
+            yield None
+            continue
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                         | os.O_CLOEXEC, dir_fd=dir_fd)
+        except OSError:
+            yield None
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > FOLDER_THUMB_MAX_BYTES:
+                yield None
+                continue
+            src = QFile()
+            if not src.open(fd, QIODevice.OpenModeFlag.ReadOnly):
+                yield None
+                continue
+            try:
+                img, _orig = decode_image(src, size, size)
+                yield encode_cached(img)
+            except Exception:  # one bad file must not end the batch
+                yield None
+            finally:
+                src.close()
+        finally:
+            os.close(fd)
+
+
 def _parse_listing(tool: str, data: bytes) -> list:
-    """Entry names out of a lister's stdout. Names only: the long formats
-    differ per tool and per locale, and a preview does not need sizes."""
+    """[(name, size or None, is_dir)] out of a lister's stdout.
+
+    7z's -slt records are locale-independent key = value blocks, so they
+    give sizes and folder flags too; bsdtar and unrar give names only, and
+    a trailing slash is the one folder hint those carry.
+    """
     text = data.decode("utf-8", errors="replace")
     if tool.endswith("7z"):
-        # -slt prints "Path = name" records.
-        return [
-            line[7:].strip() for line in text.splitlines()
-            if line.startswith("Path = ")
-        ]
-    return [line for line in text.splitlines() if line.strip()]
+        out, record = [], {}
+
+        def number(key):
+            try:
+                return int(record.get(key, ""))
+            except ValueError:
+                return None
+
+        def flush():
+            name = record.get("Path")
+            if name:
+                folder = record.get("Folder") == "+" or (
+                    "D" in record.get("Attributes", "")[:1])
+                out.append((name, number("Size"), int(folder),
+                            number("Packed Size"),
+                            int(record.get("Encrypted") == "+")))
+
+        # The archive's own record comes first, between "--" and a row of
+        # dashes; entries follow. Without the -ba flag that hides it, so it
+        # is read here for the format and skipped for the listing.
+        lines = text.splitlines()
+        if "----------" in lines:
+            lines = lines[lines.index("----------") + 1:]
+        for line in lines:
+            if not line.strip():
+                flush()
+                record = {}
+                continue
+            key, sep, value = line.partition(" = ")
+            if sep:
+                record[key.strip()] = value.strip()
+        flush()
+        return out
+    return [(line, None, int(line.endswith("/")), None, 0)
+            for line in text.splitlines() if line.strip()]
+
+
+_ZIP_METHODS = {0: "Stored", 8: "Deflate", 9: "Deflate64", 12: "BZip2",
+                14: "LZMA", 93: "Zstandard", 95: "XZ", 98: "PPMd", 99: "AES"}
+
+
+def _7z_archive_info(data: bytes) -> dict:
+    """Format and method from the archive record 7z -slt prints."""
+    out = {}
+    lines = data.decode("utf-8", "replace").splitlines()
+    if "----------" in lines:
+        lines = lines[:lines.index("----------")]
+    for line in lines:
+        key, sep, value = line.partition(" = ")
+        if not sep:
+            continue
+        key, value = key.strip(), value.strip()
+        if key == "Type" and "format" not in out:
+            out["format"] = value.upper()
+        elif key == "Method" and value and "method" not in out:
+            out["method"] = value
+        elif key == "Solid" and value == "+":
+            out["solid"] = True
+    return out
 
 
 def office_preview(fd: int, name: str, limit: int) -> dict:
@@ -1711,7 +2504,9 @@ def _pages_via_qtextdocument(fd: int, name: str, page_w: int, max_pages: int,
 
 
 def _document_pages(doc, page_w: int, page_h: int, count: int, start: int,
-                    background: str = "#ffffff", scale: float = 1.0):
+                    background: str = "#ffffff", scale: float = 1.0,
+                    last_h: int = None, page_count: int = None,
+                    chunks: dict = None):
     """Yield (count, png) for a laid-out QTextDocument, page by page.
 
     Shared by the office and EPUB paths: both end up with one long document
@@ -1729,17 +2524,26 @@ def _document_pages(doc, page_w: int, page_h: int, count: int, start: int,
     # so a 1.5x screen gets the same page with 1.5x the pixels.
     sw, sh, used = _scaled_px(page_w, page_h, scale)
     for index in range(max(start, 0), count):
-        page = QImage(sw, sh, QImage.Format.Format_RGB32)
+        # A continuous document (Markdown) ends on a short tile rather than
+        # padding the last one out to a full page of empty background.
+        tile_h = page_h
+        if last_h is not None and index == count - 1:
+            tile_h = max(1, min(last_h, page_h))
+        tile_sh = max(1, round(sh * tile_h / page_h))
+        page = QImage(sw, tile_sh, QImage.Format.Format_RGB32)
         page.fill(colour)
         painter = QPainter(page)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.scale(sw / page_w, sh / page_h)
         painter.translate(0, -index * page_h)
-        painter.setClipRect(QRectF(0, index * page_h, page_w, page_h))
-        doc.drawContents(painter, QRectF(0, index * page_h, page_w, page_h))
+        painter.setClipRect(QRectF(0, index * page_h, page_w, tile_h))
+        doc.drawContents(painter, QRectF(0, index * page_h, page_w, tile_h))
         painter.end()
-        page.setText("QuickView:PageCount", str(doc.pageCount()))
+        page.setText("QuickView:PageCount",
+                     str(page_count if page_count is not None else doc.pageCount()))
+        for key, value in (chunks or {}).items():
+            page.setText(key, value)
         page.setText("QuickView:Scale", "%.4f" % used)
         yield count, _encode(page)
 
@@ -3500,6 +4304,295 @@ def _epub_image(zf, base: str, node, images: dict, buf: list):
     buf.append("<img src='%s'>" % member)
 
 
+def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
+                  code_style: str = "native") -> dict:
+    """Render Markdown to self-contained HTML, for the WebEngine view.
+
+    Returns {"html", "toc", "stats"} where toc is [{title, level, id}, ...].
+    Runs in the jail so untrusted Markdown, HTML tags and Pygments regexes
+    never touch the daemon.
+    """
+    import base64
+    import html as _html
+    import re
+    import markdown
+    from markdown.extensions.toc import TocExtension
+
+    with _rewound(fd) as fh:
+        data = fh.read(MARKDOWN_MAX_BYTES)
+    text = data.decode("utf-8", errors="replace")
+    if not text.strip():
+        raise RuntimeError("empty document")
+
+    base = text_stats(data, text)
+    palette = book_theme(theme)
+
+    # Python-Markdown requires a blank line before a list; GFM allows
+    # starting a list immediately after a paragraph line.
+    fixed_lines, fence, prev = [], None, ""
+    for line in text.splitlines():
+        s = line.lstrip()
+        if fence is not None:
+            fixed_lines.append(line)
+            if s.startswith(fence):
+                fence = None
+            prev = line
+            continue
+        if s.startswith("```") or s.startswith("~~~"):
+            fence = s[:3]
+            fixed_lines.append(line)
+            prev = line
+            continue
+        q_cur = re.match(r"^(\s*(?:>\s*)+)(.*)$", line)
+        q_prev = re.match(r"^(\s*(?:>\s*)+)(.*)$", prev)
+        cur_body = q_cur.group(2) if q_cur else line
+        prev_body = q_prev.group(2) if q_prev else prev
+        cur_prefix = q_cur.group(1) if q_cur else ""
+        is_list = bool(re.match(r"^\s*(?:[-*+]|\d+[.)])\s+\S", cur_body))
+        prev_s = prev_body.lstrip()
+        prev_is_list = bool(re.match(r"^(?:[-*+]|\d+[.)])\s+", prev_s))
+        same_quote = bool(q_cur) == bool(q_prev)
+        if (is_list and same_quote and prev_body.strip() and not prev_is_list
+                and not prev_s.startswith("#")):
+            fixed_lines.append(cur_prefix.rstrip() if cur_prefix else "")
+        fixed_lines.append(line)
+        prev = line
+    text_for_md = "\n".join(fixed_lines)
+
+    md = markdown.Markdown(
+        extensions=["fenced_code", "tables", "sane_lists",
+                    TocExtension(permalink=False)],
+    )
+    body = md.convert(text_for_md)
+
+    # Flatten nested toc_tokens into [{title, level, id}].
+    toc = []
+
+    def walk_toc(tokens):
+        for tok in tokens:
+            if len(toc) >= EPUB_MAX_TOC:
+                return
+            toc.append({
+                "title": str(tok.get("name", ""))[:OUTLINE_MAX_TITLE],
+                "level": max(0, min(int(tok.get("level", 1)) - 1, 5)),
+                "id": str(tok.get("id", "")),
+            })
+            walk_toc(tok.get("children") or [])
+
+    walk_toc(getattr(md, "toc_tokens", None) or [])
+
+    # Strip active/unsafe elements while keeping safe layout HTML (img, p, details, kbd).
+    body = re.sub(
+        r"<(script|iframe|object|embed|style|meta|link)\b[^>]*>.*?</\1\s*>",
+        "", body, flags=re.I | re.S,
+    )
+    body = re.sub(
+        r"<(script|iframe|object|embed|style|meta|link)\b[^>]*/?>",
+        "", body, flags=re.I,
+    )
+    body = re.sub(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""",
+                  "", body, flags=re.I)
+
+    # Highlight fenced code blocks with Pygments and add a copy link.
+    pyg_css = ""
+    code_bg = _mix(palette["bg"], palette["muted"], 0.14).name()
+    try:
+        from pygments import highlight
+        from pygments.formatters import HtmlFormatter
+        from pygments.lexers import get_lexer_by_name
+        from pygments.styles import get_style_by_name
+        from pygments.util import ClassNotFound
+
+        style_obj = get_style_by_name(code_style)
+        if style_obj.background_color:
+            code_bg = style_obj.background_color
+        formatter = HtmlFormatter(nowrap=True, style=code_style)
+        pyg_css = HtmlFormatter(style=code_style).get_style_defs(".highlight")
+    except Exception:
+        highlight = formatter = get_lexer_by_name = ClassNotFound = None
+
+    def replace_code(match):
+        lang = (match.group(1) or "").strip()
+        raw_code = _html.unescape(match.group(2))
+        if raw_code.endswith("\n"):
+            raw_code = raw_code[:-1]
+        b64 = base64.urlsafe_b64encode(raw_code.encode("utf-8")).decode("ascii")
+        rendered = _html.escape(raw_code)
+        if highlight is not None and lang:
+            try:
+                lexer = get_lexer_by_name(lang, stripall=False)
+                rendered = highlight(raw_code, lexer, formatter)
+            except ClassNotFound:
+                pass
+        lang_html = f'<span class="code-lang">{_html.escape(lang)}</span>' if lang else "<span></span>"
+        return (
+            f'<div class="code-block">'
+            f'<div class="code-head">{lang_html}'
+            f'<a class="code-copy" href="quickview-copy:{b64}">Copy</a></div>'
+            f'<pre class="highlight"><code>{rendered}</code></pre>'
+            f'</div>'
+        )
+
+    body = re.sub(
+        r'<pre><code(?:\s+class="language-([^"]*)")?>(.*?)</code></pre>',
+        replace_code, body, flags=re.S,
+    )
+
+    # GitHub alerts: > [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION]
+    alert_labels = {
+        "NOTE": ("note", "Note"),
+        "TIP": ("tip", "Tip"),
+        "IMPORTANT": ("important", "Important"),
+        "WARNING": ("warning", "Warning"),
+        "CAUTION": ("caution", "Caution"),
+    }
+
+    def replace_alert(match):
+        kind = match.group(1).upper()
+        cls, label = alert_labels.get(kind, ("note", kind.title()))
+        rest = match.group(2)
+        return (
+            f'<blockquote class="alert alert-{cls}">'
+            f'<p class="alert-title">{label}</p>'
+            f'<p>{rest}</p>'
+        )
+
+    body = re.sub(
+        r'<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:<br\s*/?>)?\s*(.*?)</p>',
+        replace_alert, body, flags=re.I | re.S,
+    )
+
+    # Task lists: <li>[ ] ... and <li>[x] ...
+    body = re.sub(
+        r'<li>\s*\[ \]\s*',
+        '<li class="task"><input type="checkbox" disabled> ', body,
+    )
+    body = re.sub(
+        r'<li>\s*\[[xX]\]\s*',
+        '<li class="task"><input type="checkbox" checked disabled> ', body,
+    )
+
+    # Wrap tables for horizontal scroll on narrow panels.
+    body = re.sub(r'<table>(.*?)</table>',
+                  r'<div class="table-wrap"><table>\1</table></div>',
+                  body, flags=re.S)
+
+    border = _mix(palette["bg"], palette["muted"], 0.30).name()
+    inline_bg = _mix(palette["bg"], palette["muted"], 0.18).name()
+    row_alt = _mix(palette["bg"], palette["muted"], 0.08).name()
+    accent = "#58a6ff" if QColor_lightness(palette["bg"]) < 128 else "#0969da"
+
+    doc_html = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+:root {{ color-scheme: {"dark" if QColor_lightness(palette["bg"]) < 128 else "light"}; }}
+* {{ box-sizing: border-box; }}
+body {{
+    margin: 0; padding: 28px 36px 40px 36px;
+    background: {palette["bg"]}; color: {palette["fg"]};
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 15px; line-height: 1.62;
+    word-wrap: break-word;
+}}
+.md-body {{ max-width: 860px; margin: 0 auto; }}
+h1, h2, h3, h4, h5, h6 {{
+    color: {palette["head"]}; font-weight: 650; line-height: 1.28;
+    margin: 1.4em 0 0.55em 0;
+}}
+h1 {{ font-size: 1.85em; padding-bottom: 0.25em; border-bottom: 1px solid {border}; margin-top: 0.2em; }}
+h2 {{ font-size: 1.4em; padding-bottom: 0.2em; border-bottom: 1px solid {border}; }}
+h3 {{ font-size: 1.18em; }}
+p {{ margin: 0 0 0.9em 0; }}
+a {{ color: {accent}; text-decoration: none; }}
+a:hover {{ text-decoration: underline; }}
+img {{ max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }}
+hr {{ border: none; border-top: 1px solid {border}; margin: 1.5em 0; }}
+ul, ol {{ padding-left: 1.6em; margin: 0 0 0.9em 0; }}
+li {{ margin: 0.22em 0; }}
+li.task {{ list-style: none; margin-left: -1.3em; }}
+li.task input {{ margin-right: 0.45em; vertical-align: middle; }}
+code {{
+    font-family: ui-monospace, "JetBrains Mono", monospace;
+    font-size: 0.88em; background: {inline_bg};
+    padding: 0.15em 0.4em; border-radius: 5px;
+}}
+.code-block {{
+    background: {code_bg}; border: 1px solid {border};
+    border-radius: 8px; margin: 1em 0; overflow: hidden;
+}}
+.code-head {{
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 5px 12px; border-bottom: 1px solid {border};
+    font-size: 11px; color: {palette["muted"]};
+    background: rgba(128, 128, 128, 0.06);
+}}
+.code-lang {{ font-family: ui-monospace, monospace; text-transform: lowercase; }}
+.code-copy {{
+    color: {palette["muted"]}; border: 1px solid {border};
+    border-radius: 5px; padding: 1px 8px; font-size: 11px;
+    text-decoration: none;
+}}
+.code-copy:hover {{ color: {palette["head"]}; background: rgba(128,128,128,0.12); text-decoration: none; }}
+.code-block pre {{
+    margin: 0; padding: 12px 14px; overflow-x: auto;
+    font-family: ui-monospace, "JetBrains Mono", monospace;
+    font-size: 13px; line-height: 1.5; background: transparent;
+}}
+.code-block pre code {{ background: none; padding: 0; font-size: inherit; }}
+blockquote {{
+    margin: 1em 0; padding: 0.35em 1em;
+    border-left: 3px solid {palette["muted"]}; color: {palette["muted"]};
+}}
+blockquote p:last-child {{ margin-bottom: 0; }}
+blockquote.alert {{
+    background: rgba(128, 128, 128, 0.06); border-radius: 0 6px 6px 0;
+    padding: 0.65em 1em; color: {palette["fg"]};
+}}
+blockquote.alert .alert-title {{ font-weight: 650; margin-bottom: 0.35em; }}
+blockquote.alert-note {{ border-left-color: #388bfd; }}
+blockquote.alert-note .alert-title {{ color: #58a6ff; }}
+blockquote.alert-tip {{ border-left-color: #3fb950; }}
+blockquote.alert-tip .alert-title {{ color: #3fb950; }}
+blockquote.alert-important {{ border-left-color: #a371f7; }}
+blockquote.alert-important .alert-title {{ color: #bc8cff; }}
+blockquote.alert-warning {{ border-left-color: #d29922; }}
+blockquote.alert-warning .alert-title {{ color: #e3b341; }}
+blockquote.alert-caution {{ border-left-color: #f85149; }}
+blockquote.alert-caution .alert-title {{ color: #ff7b72; }}
+.table-wrap {{ overflow-x: auto; margin: 1em 0; border: 1px solid {border}; border-radius: 8px; }}
+table {{ border-collapse: collapse; width: 100%; font-size: 14px; }}
+th, td {{ padding: 8px 12px; border-bottom: 1px solid {border}; text-align: left; }}
+th {{ font-weight: 600; color: {palette["head"]}; background: {row_alt}; }}
+tr:last-child td {{ border-bottom: none; }}
+tr:nth-child(even) td {{ background: {row_alt}; }}
+kbd {{
+    font-family: ui-monospace, monospace; font-size: 0.85em;
+    padding: 2px 6px; border: 1px solid {border}; border-radius: 4px;
+    background: {inline_bg};
+}}
+::-webkit-scrollbar {{ width: 8px; height: 8px; }}
+::-webkit-scrollbar-track {{ background: transparent; }}
+::-webkit-scrollbar-thumb {{ background: {palette["muted"]}; border-radius: 4px; }}
+{pyg_css}
+</style></head><body><div class="md-body">{body}</div></body></html>"""
+
+    plain_words = len(re.sub(r"<[^>]+>", " ", body).split())
+    stats = {
+        "words": plain_words,
+        "encoding": base["encoding"],
+        "lines": base["lines"],
+        "images": len(re.findall(r"!\[[^\]]*\]\(", text))
+        + len(re.findall(r"<img\b", text, re.I)),
+        "links": len(re.findall(r"(?<!!)\[[^\]]+\]\(", text)),
+        "code_blocks": text.count("```") // 2 + text.count("~~~") // 2,
+    }
+    return {"html": doc_html, "toc": toc, "stats": stats}
+
+
+def QColor_lightness(hex_colour: str) -> int:
+    from PySide6.QtGui import QColor
+    return QColor(hex_colour).lightness()
+
+
 # ---------------------------------------------------------------- markdown
 # Qt parses Markdown itself (md4c, behind QTextDocument.setMarkdown), so a
 # rendered preview needs no library and no HTML engine — but the parse is a
@@ -3511,21 +4604,28 @@ MARKDOWN_MAX_BYTES = 2 * 1024 * 1024
 
 def markdown_pages(fd: int, name: str, page_w: int, max_pages: int,
                    start: int = 0, theme: str = DEFAULT_BOOK_THEME,
-                   scale: float = 1.0):
-    """Yield (info, png_bytes) for a Markdown file, rendered as pages.
+                   scale: float = 1.0, code_style: str = "one-dark"):
+    """Yield (info, png_bytes) for a Markdown file, as one continuous strip.
 
-    info is {"count", "chapters"} and is the same dict on every page, like
+    The document is laid out unpaginated and cut into tiles that butt up
+    against each other, so the daemon's page column shows it as a single
+    scroll rather than a stack of sheets. Only the last tile is shorter.
+
+    info is {"count", "chapters"} and is the same dict on every tile, like
     the EPUB path: the headings are a property of the layout that produced
-    the pages, so the sidebar can be built from the first frame.
+    the tiles, so the sidebar can be built from the first frame.
     """
-    from PySide6.QtCore import QSizeF
     from PySide6.QtGui import QTextDocument
+
+    import json
+    import re
 
     with _rewound(fd) as fh:
         data = fh.read(MARKDOWN_MAX_BYTES)
     text = data.decode("utf-8", errors="replace")
     if not text.strip():
         raise RuntimeError("empty document")
+    base = text_stats(data, text)
 
     page_h = int(page_w * PAGE_RATIO)
     palette = book_theme(theme)
@@ -3540,14 +4640,149 @@ def markdown_pages(fd: int, name: str, page_w: int, max_pages: int,
         _strip_markdown_html(text),
         QTextDocument.MarkdownFeature.MarkdownDialectGitHub,
     )
+    words = len(doc.toPlainText().split())
+    stats = {
+        "words": words, "encoding": base["encoding"],
+        "lines": base["lines"],
+        "images": len(re.findall(r"!\[[^\]]*\]\(", text))
+        + len(re.findall(r"<img\b", text, re.I)),
+        "links": len(re.findall(r"(?<!!)\[[^\]]+\]\(", text)),
+        "code_blocks": text.count("```") // 2 + text.count("~~~") // 2,
+    }
     _theme_markdown(doc, palette)
+    _highlight_markdown_code(doc, code_style)
     _label_markdown_images(doc, palette)
-    doc.setPageSize(QSizeF(page_w, page_h))
-    count = min(doc.pageCount(), max_pages)
+    # setTextWidth, not setPageSize: no page breaks, so nothing is pushed
+    # down to avoid straddling a boundary and the tiles join seamlessly.
+    doc.setTextWidth(page_w)
+    total_h = max(int(doc.size().height() + 0.999), 1)
+    count = min(-(-total_h // page_h), max_pages)
     info = {"count": count, "chapters": _markdown_headings(doc, page_h, count)}
+    last_h = min(total_h - (count - 1) * page_h, page_h)
     for _n, png in _document_pages(doc, page_w, page_h, count, start,
-                                   palette["bg"], scale):
+                                   palette["bg"], scale, last_h=last_h,
+                                   page_count=count,
+                                   chunks={"QuickView:Stats": json.dumps(stats)}):
         yield info, png
+
+
+def _highlight_markdown_code(doc, style_name: str):
+    """Syntax-colour fenced code blocks with the configured Pygments style.
+
+    Qt imports each line of a fence as its own block, tagged with the
+    fence's language. Consecutive tagged lines are joined back into one
+    snippet so the lexer sees multi-line constructs (strings, comments),
+    and the colours are mapped back onto the blocks they came from. The
+    block background is the style's own, so a dark style stays readable
+    on a light page and the other way round.
+    """
+    from PySide6.QtGui import (
+        QColor, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat,
+    )
+
+    try:
+        from pygments import lex
+        from pygments.lexers import get_lexer_by_name
+        from pygments.styles import get_style_by_name
+        from pygments.util import ClassNotFound
+    except ImportError:
+        return
+    try:
+        style = get_style_by_name(style_name)
+    except ClassNotFound:
+        return
+    bg = QColor(style.background_color or "#202020")
+    default = style.style_for_token(_pygments_text_token()).get("color")
+    fg = QColor("#" + default) if default else (
+        QColor("#f0f0f0") if bg.lightness() < 128 else QColor("#202020")
+    )
+
+    groups, run, lang = [], [], None
+    block = doc.begin()
+    while block.isValid():
+        fmt = block.blockFormat()
+        is_code = fmt.nonBreakableLines() or fmt.hasProperty(
+            QTextFormat.Property.BlockCodeFence
+        )
+        this_lang = fmt.property(QTextFormat.Property.BlockCodeLanguage) or ""
+        if is_code and run and this_lang == lang:
+            run.append(block)
+        else:
+            if run:
+                groups.append((lang, run))
+            run, lang = ([block], this_lang) if is_code else ([], None)
+        block = block.next()
+    if run:
+        groups.append((lang, run))
+
+    colour_of = {}
+    for lang, blocks in groups:
+        starts = [b.position() for b in blocks]
+        for b in blocks:
+            # setCharFormat per fragment rather than a merge: a merge cannot
+            # remove the inline-code background _theme_markdown put there.
+            for fragment in _fragments(b):
+                span = QTextCursor(doc)
+                span.setPosition(fragment.position())
+                span.setPosition(fragment.position() + fragment.length(),
+                                 QTextCursor.MoveMode.KeepAnchor)
+                plain = QTextCharFormat(fragment.charFormat())
+                plain.clearBackground()
+                plain.setForeground(fg)
+                span.setCharFormat(plain)
+            bf = QTextBlockFormat(b.blockFormat())
+            bf.setBackground(bg)
+            bf.setLeftMargin(0)
+            bf.setRightMargin(0)
+            # Space around each snippet only: two fences in a row would
+            # otherwise read as one block in two languages.
+            bf.setTopMargin(8 if b is blocks[0] else 0)
+            bf.setBottomMargin(8 if b is blocks[-1] else 0)
+            QTextCursor(b).setBlockFormat(bf)
+        if not lang:
+            continue
+        try:
+            lexer = get_lexer_by_name(lang, ensurenl=False, stripnl=False)
+        except ClassNotFound:
+            continue
+        text = "\n".join(b.text() for b in blocks)
+        pos = 0
+        cursor = QTextCursor(doc)
+        for ttype, value in lex(text, lexer):
+            length = len(value)
+            spec = colour_of.get(ttype)
+            if spec is None:
+                s = style.style_for_token(ttype)
+                spec = colour_of[ttype] = (s.get("color"), s.get("bold"),
+                                           s.get("italic"))
+            colour, bold, italic = spec
+            if (colour or bold or italic) and value.strip():
+                # Map the snippet offset back to the document, one line
+                # (block) at a time: a token may span several lines.
+                offset = pos
+                for part in value.split("\n"):
+                    if part:
+                        line_no = text.count("\n", 0, offset)
+                        col = offset - (text.rfind("\n", 0, offset) + 1)
+                        doc_pos = starts[line_no] + col
+                        cursor.setPosition(doc_pos)
+                        cursor.setPosition(doc_pos + len(part),
+                                           QTextCursor.MoveMode.KeepAnchor)
+                        cf = QTextCharFormat()
+                        if colour:
+                            cf.setForeground(QColor("#" + colour))
+                        if bold:
+                            cf.setFontWeight(700)
+                        if italic:
+                            cf.setFontItalic(True)
+                        cursor.mergeCharFormat(cf)
+                    offset += len(part) + 1
+            pos += length
+
+
+def _pygments_text_token():
+    from pygments.token import Token
+    return Token.Text
 
 
 def _markdown_headings(doc, page_h: int, count: int) -> list:
