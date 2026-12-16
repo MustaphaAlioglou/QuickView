@@ -34,6 +34,7 @@ HIGHLIGHT_MAX_BYTES = 256 * 1024
 # An archive listing is a preview, not a file manager: enough entries to see
 # what is in there, and a count for the rest.
 ARCHIVE_MAX_ENTRIES = 5000
+ARCHIVE_LIST_BYTES = 8 * 1024 * 1024
 # A member pulled out of an archive to preview it. Held in memory in the
 # jail and then in a private tmpfs, so it is bounded like everything else.
 ARCHIVE_MEMBER_MAX = 256 * 1024 * 1024
@@ -77,7 +78,7 @@ def _encode(img, fmt: str = "PNG", quality: int = PNG_QUALITY) -> bytes:
     return bytes(buf.data())
 
 
-def encode_cached(img) -> bytes:
+def encode_cached(img, quality=JPEG_QUALITY) -> bytes:
     """Encode a preview for the daemon's disk cache.
 
     JPEG for photographs: a preview-sized image costs ~24 ms to write and
@@ -93,7 +94,7 @@ def encode_cached(img) -> bytes:
     """
     if img.hasAlphaChannel() and not _is_opaque(img):
         return _encode(img)
-    return _encode(img, "JPG", JPEG_QUALITY)
+    return _encode(img, "JPG", quality)
 
 
 def _is_opaque(img) -> bool:
@@ -147,7 +148,7 @@ def raw_frame(img) -> tuple:
     }
 
 
-def decode_image(source, max_w: int, max_h: int) -> tuple:
+def decode_image(source, max_w: int, max_h: int, *, zoom=False) -> tuple:
     """(QImage, "W×H") — the decode alone, without choosing a wire format.
 
     Split out of render_image so a caller that wants both the raw pixels
@@ -176,7 +177,8 @@ def decode_image(source, max_w: int, max_h: int) -> tuple:
         )
         shown = size.transposed() if rotated else size
         orig = f"{shown.width()}×{shown.height()}"
-        if shown.width() > max_w or shown.height() > max_h:
+        vector = zoom and bytes(reader.format()) in (b"svg", b"svgz")
+        if vector or shown.width() > max_w or shown.height() > max_h:
             fit = shown.scaled(max_w, max_h, Qt.KeepAspectRatio)
             reader.setScaledSize(fit.transposed() if rotated else fit)
 
@@ -603,7 +605,6 @@ def _psd_image(planes: list, ow: int, oh: int, kind: str, alpha, palette: bytes)
         # of light the ink lets through: R = C x K / 255, and so on. That is
         # a multiply blend, which Qt does per pixel in C++ — a Python loop
         # over a few million pixels would cost more than the whole decode.
-        from PySide6.QtCore import Qt
         from PySide6.QtGui import QPainter
 
         black = bytearray(npx * 4)
@@ -690,11 +691,32 @@ def _decode_psd(source, max_w: int, max_h: int) -> tuple:
 # what a layer is, and OpenRaster's specification requires the same member —
 # so one reader covers .kra and .ora, and "decoding" either is reading one
 # zip entry.
-KRA_MEMBERS = ("mergedimage.png", "preview.png")
+KRA_MEMBERS = ("mergedimage.png", "preview.png", "previews/preview.png",
+               "QuickLook/Thumbnail.png")
 # The composite is a PNG, and a PNG's declared size is not what it costs to
 # decompress. This bounds the member before it is read, and again after, so
 # a lying zip header buys nothing.
 KRA_MAX_MERGED_BYTES = 96 * 1024 * 1024
+
+
+def _drawing_thumbnail(zf, names):
+    import xml.etree.ElementTree as ET
+
+    for manifest in ("manifest.xml", "_rels/.rels"):
+        if manifest not in names or zf.getinfo(manifest).file_size > 2 * 1024 * 1024:
+            continue
+        try:
+            root = ET.fromstring(zf.read(manifest))
+        except ET.ParseError:
+            continue
+        for entry in root.iter():
+            attrs = {k.rsplit("}", 1)[-1].lower(): v for k, v in entry.attrib.items()}
+            role = attrs.get("role") or attrs.get("type", "")
+            if role.lower().rsplit("/", 1)[-1] == "thumbnail":
+                path = (attrs.get("href") or attrs.get("target", "")).lstrip("/")
+                if path in names:
+                    return path
+    return ""
 
 
 def _decode_kra(source, max_w: int, max_h: int) -> tuple:
@@ -714,14 +736,16 @@ def _decode_kra(source, max_w: int, max_h: int) -> tuple:
         fh = _stream(source)
         with zipfile.ZipFile(fh) as zf:
             names = set(zf.namelist())
-            for member in KRA_MEMBERS:
+            thumbnails = sorted(n for n in names if n.lower().rsplit("/", 1)[-1] in
+                                ("thumbnail.jpg", "thumbnail.png", "thumbnail.jpeg"))
+            for member in (*KRA_MEMBERS, _drawing_thumbnail(zf, names), *thumbnails[:8]):
                 if member not in names:
                     continue
                 if zf.getinfo(member).file_size > KRA_MAX_MERGED_BYTES:
                     continue
                 with zf.open(member) as entry:
                     data = entry.read(KRA_MAX_MERGED_BYTES + 1)
-                if len(data) > KRA_MAX_MERGED_BYTES:
+                if len(data) > KRA_MAX_MERGED_BYTES or not data.startswith((b"\x89PNG", b"\xff\xd8")):
                     continue        # the header understated it; do not decode
                 # setData copies into the buffer's own storage. The
                 # QBuffer(QByteArray) overload keeps a *reference* to the
@@ -743,12 +767,91 @@ def _decode_kra(source, max_w: int, max_h: int) -> tuple:
     return None, ""
 
 
+def _x3f_preview(fh, max_w, max_h):
+    """Sigma's section directory points to camera-generated JPEGs."""
+    import struct
+    from PySide6.QtCore import QBuffer, QIODevice
+
+    end = fh.seek(-4, 2)
+    directory = int.from_bytes(fh.read(4), "little")
+    if not 0 < directory < end:
+        return None, ""
+    fh.seek(directory)
+    header = fh.read(12)
+    count = int.from_bytes(header[8:], "little")
+    if header[:4] != b"SECd" or count > 256 or directory + 12 + count * 12 > end:
+        return None, ""
+    entries = struct.iter_unpack("<II4s", fh.read(12 * count))
+    for start, size, kind in sorted(entries, key=lambda e: -e[1]):
+        if kind not in (b"IMA2", b"IMAG") or not 28 < size <= 32 * 1024 * 1024:
+            continue
+        if start + size > directory:
+            continue
+        fh.seek(start)
+        section = fh.read(28)
+        if section[:4] != b"SECi" or int.from_bytes(section[12:16], "little") != 18:
+            continue
+        data = fh.read(size - 28)
+        if data.startswith(b"\xff\xd8"):
+            buf = QBuffer()
+            buf.setData(data)
+            buf.open(QIODevice.ReadOnly)
+            return decode_image(buf, max_w, max_h)
+    return None, ""
+
+
+def _dwg_preview(fh):
+    """Read the preview directory of an AutoCAD drawing, without loading geometry."""
+    import struct
+    from PySide6.QtGui import QImage
+
+    fh.seek(13)
+    offset = int.from_bytes(fh.read(4), "little")
+    if offset < 17:
+        return None
+    fh.seek(offset + 20)
+    count = int.from_bytes(fh.read(1), "little")
+    entries = fh.read(9 * count)
+    if len(entries) != 9 * count:
+        return None
+    for kind, start, length in struct.iter_unpack("<BII", entries):
+        if kind not in (2, 6) or not 40 <= length <= PSD_MAX_THUMB_BYTES:
+            continue
+        fh.seek(start)
+        data = fh.read(length)
+        if len(data) != length:
+            continue
+        if kind == 2:
+            # DWG stores a DIB without the BMP file header.
+            header = int.from_bytes(data[:4], "little")
+            bits = int.from_bytes(data[14:16], "little")
+            colours = int.from_bytes(data[32:36], "little") or (1 << bits if bits <= 8 else 0)
+            pixels = header + 4 * colours
+            if not 40 <= pixels < length:
+                continue
+            data = struct.pack("<2sIII", b"BM", 14 + length, 0, 14 + pixels) + data
+        img = QImage.fromData(data, "BMP" if kind == 2 else "PNG")
+        if not img.isNull():
+            return img
+
+
 def _decode_native(source, max_w: int, max_h: int) -> tuple:
     """Formats Qt has no handler for but which carry their own composite.
 
     Both checks are a header read on a file Qt has already refused, so the
     cost of asking is a few bytes and the cost of being wrong is nothing.
     """
+    fh = _stream(source)
+    try:
+        signature = fh.read(4)
+        if signature == b"FOVb":
+            return _x3f_preview(fh, max_w, max_h)
+        if signature == b"AC10":
+            image = _dwg_preview(fh)
+            if image is not None:
+                return image, f"{image.width()}×{image.height()}"
+    finally:
+        fh.close()
     img, orig = _decode_psd(source, max_w, max_h)
     if img is None:
         img, orig = _decode_kra(source, max_w, max_h)
@@ -1209,7 +1312,51 @@ def _shebang_lexer(text: str):
     return None
 
 
-def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") -> dict:
+def _subtitle_cues(text, ext):
+    import html
+    import re
+
+    cues = []
+    if ext in ("ass", "ssa"):
+        for line in text.splitlines():
+            if line.lower().startswith("dialogue:"):
+                fields = line.split(",", 9)
+                if len(fields) == 10:
+                    body = re.sub(r"\{[^{}]*\}", "", fields[9])
+                    cues.append([fields[1], fields[2], body.replace(r"\N", "\n").replace(r"\n", "\n")])
+    else:
+        for block in re.split(r"\n[ \t]*\n", text):
+            lines = block.strip().splitlines()
+            if not lines or lines[0].startswith(("NOTE", "STYLE", "REGION")):
+                continue
+            for i, line in enumerate(lines[:2]):
+                times = line.split()
+                if len(times) >= 3 and times[1] == "-->":
+                    body = re.sub(r"<[^<>\n]+>", "", "\n".join(lines[i + 1:]))
+                    cues.append([times[0], times[2], html.unescape(body)])
+                    break
+    return cues
+
+
+def _shiki_spans(text, languages, theme):
+    import json
+    from pathlib import Path
+    import subprocess
+
+    script = Path(__file__).with_name("shiki") / "highlight.mjs"
+    try:
+        result = subprocess.run(
+            ["node", "--max-old-space-size=128", str(script)],
+            input=json.dumps({"text": text, "languages": languages, "theme": theme}).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True,
+        )
+        return json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def highlight_text(source, name: str, limit: int, style_name: str = "one-dark",
+                   *, shiki_theme=None, on_preview=None) -> dict:
     """Read a text file and return it with colour spans for its syntax.
 
     Returns {"text", "truncated", "spans", "styles", "lexer"}. `spans` is a
@@ -1223,11 +1370,23 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
     the window and the IPC socket; in here the worker's watchdog kills it and
     the daemon shows the file unhighlighted.
     """
-    data = source.read(limit + 1) if hasattr(source, "read") else open(source, "rb").read(limit + 1)
-    data = bytes(data)
+    ext = name.lower().rsplit(".", 1)[-1]
+    binary = ext in ("gguf", "safetensors", "npy", "npz")
+    if binary:
+        limit = min(limit, 4096)
+    if hasattr(source, "read"):
+        data = bytes(source.read(limit + 1))
+    else:
+        with open(source, "rb") as fh:
+            data = fh.read(limit + 1)
+    if binary or data.startswith(b"bplist00"):
+        limit = min(limit, 4096)
+        text = "\n".join(f"{i:08x}  {data[i:i+16].hex(' ')}" for i in range(0, min(len(data), limit), 16))
+        return {"text": text, "lexer": "Hex", "truncated": len(data) > limit, "limit": limit}
     truncated = len(data) > limit
     raw = data[:limit]
-    text = raw.decode("utf-8", errors="replace")
+    utf16 = raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+    text = raw.decode("utf-16" if utf16 else "utf-8", errors="replace")
     stats = text_stats(raw, text)
     # Normalised here, before anything measures an offset: the daemon's
     # QTextDocument stores "\n" line ends, so lexing "\r\n" text would put
@@ -1238,11 +1397,15 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
 
     out = {"text": text, "truncated": truncated, "spans": [], "styles": [],
            "lexer": None, "stats": stats, "outline": []}
+    if ext in ("srt", "vtt", "ass", "ssa"):
+        out["cues"] = _subtitle_cues(text, ext)
+        out["lexer"] = ext.upper()
+        return out
     if len(text) > HIGHLIGHT_MAX_BYTES:
         return out
     try:
         from pygments import lex
-        from pygments.lexers import get_lexer_for_filename
+        from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
         from pygments.styles import get_style_by_name
         from pygments.token import Token
         from pygments.util import ClassNotFound
@@ -1262,7 +1425,36 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
         # wins; this only fills the gap where there is none.
         lexer = _shebang_lexer(text)
         if lexer is None:
-            return out
+            lower = name.lower()
+            alias = {
+                "cts": "ts", "command": "bash", "env": "bash", "jsonc": "json",
+                "xcstrings": "json", "har": "json",
+                "make": "make", "dockerfile": "docker", "gitignore": "bash",
+                "gitattributes": "bash", "editorconfig": "ini", "xcconfig": "ini",
+                "strings": "objective-c", "stringsdict": "xml", "entitlements": "xml",
+                "plist": "xml", "conf": "ini", "profile": "ini",
+            }.get(ext)
+            if lower == ".profile" or lower.startswith(".env."):
+                alias = "bash"
+            elif lower.endswith("rc") or lower in ("kdeglobals", ".gitconfig", "mimeapps.list"):
+                alias = "ini"
+            if ext in ("log", "crash"):
+                from pygments.lexer import RegexLexer
+
+                class Report(RegexLexer):
+                    name = "Log" if ext == "log" else "Crash Report"
+                    tokens = {"root": [
+                        (r"(?i)\b(error|fatal|warning|warn|exception|panic|crashed)\b", Token.Keyword),
+                        (r"(?i)\b(debug|info|trace|notice)\b", Token.Name.Builtin),
+                        (r"0x[0-9A-Fa-f]+|\d+[-:./\d]*", Token.Number),
+                        (r"^\w[^:\n]{0,48}:", Token.Name.Attribute),
+                        (r"\w+|\s+|.", Token.Text),
+                    ]}
+                lexer = Report(ensurenl=False, stripnl=False)
+            elif alias:
+                lexer = get_lexer_by_name(alias, ensurenl=False, stripnl=False)
+            else:
+                return out
     try:
         style = get_style_by_name(style_name)
     except ClassNotFound:
@@ -1290,7 +1482,11 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
                 code_lines.add(line_no)
             kind = _outline_kind(ttype)
             indent = len(text[line_start:pos]) - len(text[line_start:pos].lstrip())
-            if kind == "N":
+            if (ttype in Token.Keyword and value.startswith("[") and value.endswith("]")
+                    and lexer.name in ("INI", "Desktop file", "Systemd")
+                    and len(outline) < OUTLINE_MAX_SYMBOLS):
+                outline.append(["§", value[1:-1][:120], line_no, 0])
+            elif kind == "N":
                 # Imports are one row, not a row per dotted fragment.
                 if indent == 0:
                     import_lines.add(line_no)
@@ -1302,7 +1498,11 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
             line_start = pos + value.rfind("\n") + 1
         colour = colour_of.get(ttype)
         if colour is None:
-            colour = colour_of[ttype] = style.style_for_token(ttype).get("color") or ""
+            # YAML and some other lexers emit custom subtypes absent from the style.
+            token = ttype
+            while token.parent is not None and not style.styles_token(token):
+                token = token.parent
+            colour = colour_of[ttype] = style.style_for_token(token).get("color") or ""
         if colour and colour != default and value.strip():
             index = palette.get(colour)
             if index is None:
@@ -1321,6 +1521,16 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark") 
     out["outline"] = outline
     # A line counts as a comment only when it has nothing else on it.
     stats["comment_lines"] = len(comment_lines - code_lines)
+    if "text" in lexer.aliases:
+        return out
+    out["engine"] = "Pygments"
+    if shiki_theme:
+        if on_preview:
+            on_preview({**out, "spans": [], "styles": [], "engine": "pending"})
+        colours = _shiki_spans(text, [*lexer.aliases, ext], shiki_theme)
+        if colours and colours.get("spans") and colours.get("styles"):
+            out["spans"], out["styles"] = colours["spans"], colours["styles"]
+            out["engine"] = "Shiki"
     return out
 
 
@@ -1330,6 +1540,19 @@ def _rewound(fd: int):
 
     os.lseek(fd, 0, os.SEEK_SET)
     return os.fdopen(os.dup(fd), "rb")
+
+
+def _compression(fh):
+    import bz2
+    import gzip
+    import lzma
+
+    fh.seek(0)
+    magic = fh.read(6)
+    fh.seek(0)
+    for signature, codec in ((b"\x1f\x8b", gzip), (b"BZh", bz2), (b"\xfd7zXZ\0", lzma)):
+        if magic.startswith(signature):
+            return codec
 
 
 def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> dict:
@@ -1342,15 +1565,19 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
     path, because the jail has the descriptor and no filesystem.
     """
     import os
-    import subprocess
     import tarfile
     import zipfile
+    from extra_formats import DISK_IMAGES
 
     # count_exact says whether "count" and "total" describe the whole
     # archive. The tar branch stops reading early on a huge member list, and
     # a floor reported as a total is worse than an honest "500+".
     out = {"entries": [], "count": 0, "total": 0, "truncated": False,
            "count_exact": True, "tool": None}
+    # Many disk images start with a zero block which tarfile accepts as
+    # the end of an empty archive. Let a filesystem reader inspect them.
+    if os.path.splitext(name)[1].lower() in DISK_IMAGES:
+        return _list_external(fd, out, max_entries)
 
     with _rewound(fd) as fh:
         if zipfile.is_zipfile(fh):
@@ -1404,23 +1631,49 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
         except tarfile.TarError:
             pass
 
-    # Not a zip or a tar: hand the descriptor to an external lister.
-    os.lseek(fd, 0, os.SEEK_SET)
+        if codec := _compression(fh):
+            inner = os.path.splitext(os.path.basename(name))[0] or "contents"
+            fmt = {"gzip": "Gzip", "bz2": "Bzip2", "lzma": "XZ"}[codec.__name__]
+            out.update(entries=[[inner, None, 0]], count=1, total=None,
+                       tool=codec.__name__, format=fmt)
+            return out
+
+    return _list_external(fd, out, max_entries)
+
+
+def _list_external(fd, out, max_entries):
+    import os
+    import subprocess
+    from threading import Timer
+
     for tool, args in ARCHIVE_TOOLS:
         if not os.path.exists(tool):
             continue
         os.lseek(fd, 0, os.SEEK_SET)
         try:
-            proc = subprocess.run(
+            with subprocess.Popen(
                 [tool] + args + ["/dev/fd/%d" % fd],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                pass_fds=(fd,), timeout=15,
-            )
+                pass_fds=(fd,),
+            ) as proc:
+                # Disk images can contain millions of files. Cap the raw
+                # listing as well as the model sent to the preview.
+                watchdog = Timer(15, proc.kill)
+                watchdog.start()
+                try:
+                    data = proc.stdout.read(ARCHIVE_LIST_BYTES + 1)
+                    capped = len(data) > ARCHIVE_LIST_BYTES
+                    if capped:
+                        proc.kill()
+                        data = data.rpartition(b"\n")[0]
+                    proc.wait()
+                finally:
+                    watchdog.cancel()
         except (OSError, subprocess.SubprocessError):
             continue
-        if proc.returncode != 0 or not proc.stdout:
+        if (proc.returncode != 0 and not capped) or not data:
             continue  # encrypted, corrupt, or a format this tool refuses
-        names = _parse_listing(tool, proc.stdout)
+        names = _parse_listing(tool, data)
         if not names:
             continue
         out["tool"] = os.path.basename(tool)
@@ -1429,8 +1682,9 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
         sizes = [n[1] for n in names if isinstance(n[1], int)]
         out["total"] = sum(sizes)
         if tool.endswith("7z"):
-            out.update(_7z_archive_info(proc.stdout))
-        out["truncated"] = len(names) > max_entries
+            out.update(_7z_archive_info(data))
+        out["count_exact"] = not capped
+        out["truncated"] = capped or len(names) > max_entries
         return out
 
     raise RuntimeError("no archive lister available for this format")
@@ -1446,7 +1700,7 @@ ARCHIVE_EXTRACTORS = (
 
 
 def read_archive_member(fd: int, member: str,
-                        limit: int = ARCHIVE_MEMBER_MAX) -> bytes:
+                        limit: int = ARCHIVE_MEMBER_MAX, *, archive_name="") -> bytes:
     """The bytes of one archive member, for previewing it on its own.
 
     Nothing is written anywhere in here: the jail has no filesystem to
@@ -1455,9 +1709,9 @@ def read_archive_member(fd: int, member: str,
     terabytes costs one limit's worth of memory and an error.
     """
     import os
-    import subprocess
     import tarfile
     import zipfile
+    from extra_formats import DISK_IMAGES
 
     if not member or "\0" in member:
         raise RuntimeError("no member named")
@@ -1467,6 +1721,9 @@ def read_archive_member(fd: int, member: str,
         if len(data) > limit:
             raise RuntimeError("member is too large to preview")
         return data
+
+    if os.path.splitext(archive_name)[1].lower() in DISK_IMAGES:
+        return _extract_external(fd, member, capped)
 
     with _rewound(fd) as fh:
         if zipfile.is_zipfile(fh):
@@ -1487,6 +1744,17 @@ def read_archive_member(fd: int, member: str,
         except tarfile.TarError:
             pass
 
+        if codec := _compression(fh):
+            with codec.open(fh, "rb") as src:
+                return capped(src)
+
+    return _extract_external(fd, member, capped)
+
+
+def _extract_external(fd, member, capped):
+    import os
+    import subprocess
+
     for tool, argv in ARCHIVE_EXTRACTORS:
         if not os.path.exists(tool):
             continue
@@ -1500,7 +1768,8 @@ def read_archive_member(fd: int, member: str,
         except OSError:
             continue
         try:
-            data = capped(proc.stdout)
+            with proc.stdout:
+                data = capped(proc.stdout)
         finally:
             proc.kill()
             proc.wait()
@@ -1514,8 +1783,89 @@ JSON_MAX_NODES = 20000
 JSON_MAX_STRING = 2000
 
 
+def _array_header(fh):
+    import ast
+    import math
+    import struct
+
+    if fh.read(6) != b"\x93NUMPY":
+        raise ValueError("Missing NumPy signature")
+    version, _ = fh.read(2)
+    if version not in (1, 2, 3):
+        raise ValueError("Unknown NumPy version")
+    length = int.from_bytes(fh.read(2 if version == 1 else 4), "little")
+    if not 0 < length <= 65536:
+        raise ValueError("Invalid array header length")
+    # Read the literal header only. Object arrays can contain pickled data.
+    meta = ast.literal_eval(fh.read(length).decode("utf-8" if version == 3 else "latin1"))
+    dtype, shape = meta["descr"], list(meta["shape"])
+    if len(shape) > 64 or not all(type(n) is int and 0 <= n < 2**64 for n in shape):
+        raise ValueError("Invalid array shape")
+    result = {"Shape": shape, "Data Type": str(dtype), "Order": "Fortran" if meta["fortran_order"] else "C"}
+    code = {"i1": "b", "u1": "B", "i2": "h", "u2": "H", "i4": "i", "u4": "I",
+            "i8": "q", "u8": "Q", "f2": "e", "f4": "f", "f8": "d", "b1": "?"}
+    if isinstance(dtype, str) and dtype[1:] in code:
+        fmt = (">" if dtype.startswith(">") else "<") + code[dtype[1:]]
+        count = min(32, math.prod(shape))
+        if count > 0:
+            raw = fh.read(count * struct.calcsize(fmt))
+            result["Sample"] = [x for x, in struct.iter_unpack(fmt, raw)]
+    return result
+
+
+def _binary_header(fh, ext):
+    import json
+    import struct
+    import zipfile
+
+    if ext == "npy":
+        return _array_header(fh)
+    if ext == "npz":
+        with zipfile.ZipFile(fh) as zf:
+            names = [n for n in zf.namelist() if n.endswith(".npy")]
+            arrays = {}
+            for name in names[:100]:
+                with zf.open(name) as entry:
+                    arrays[name] = _array_header(entry)
+            return {"Array Count": len(names), "First 100 Arrays" if len(names) > 100 else "Arrays": arrays}
+    if ext == "safetensors":
+        length = int.from_bytes(fh.read(8), "little")
+        if not 0 < length <= JSON_MAX_BYTES:
+            raise ValueError("Invalid tensor header length")
+        header = json.loads(fh.read(length))
+        if not isinstance(header, dict):
+            raise ValueError("Invalid tensor header")
+        return {"Tensor Count": len(header) - ("__metadata__" in header), "Header": header}
+
+    magic, version, tensors, fields = struct.unpack("<4sIQQ", fh.read(24))
+    if magic != b"GGUF" or version not in (2, 3):
+        raise ValueError("Unsupported GGUF header")
+    def string():
+        length, = struct.unpack("<Q", fh.read(8))
+        if length > 65536:
+            raise ValueError("GGUF metadata string too long")
+        return fh.read(length).decode("utf-8", "replace")
+
+    meta = {}
+    types = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i",
+             6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+    # Token arrays can dwarf the other metadata. Only inspect leading scalars.
+    for _ in range(min(fields, 64)):
+        key = string()
+        kind, = struct.unpack("<I", fh.read(4))
+        if kind == 8:
+            meta[key] = string()
+        elif kind in types:
+            fmt = "<" + types[kind]
+            meta[key], = struct.unpack(fmt, fh.read(struct.calcsize(fmt)))
+        else:
+            break
+    return {"Version": version, "Tensors": tensors, "Metadata Fields": fields,
+            "Metadata Preview": meta}
+
+
 def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
-              max_nodes: int = JSON_MAX_NODES) -> dict:
+              max_nodes: int = JSON_MAX_NODES, name: str = "") -> dict:
     """A JSON document as a bounded tree plus counts, for the tree view.
 
     A node is [type, key, value, child_count, children]: value is the
@@ -1525,10 +1875,17 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
     """
     import json
 
+    ext = name.lower().rsplit(".", 1)[-1]
     with _rewound(fd) as fh:
+        if ext in ("gguf", "safetensors", "npy", "npz"):
+            header = _binary_header(fh, ext)
+            return dict(_value_tree(header, max_nodes), format=ext.upper())
         data = fh.read(limit + 1)
     if len(data) > limit:
         raise RuntimeError("too large for the tree view")
+    if ext in ("plist", "stringsdict", "entitlements"):
+        import plistlib
+        return dict(_value_tree(plistlib.loads(data), max_nodes), format="Property List")
     text = data.decode("utf-8", errors="replace")
     if text.startswith("\ufeff"):
         text = text[1:]
@@ -1541,6 +1898,10 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
     except RecursionError:
         return {"valid": False, "error": "nested too deeply to read"}
 
+    return _value_tree(doc, max_nodes)
+
+
+def _value_tree(doc, max_nodes):
     def kind(value):
         if isinstance(value, dict):
             return "object"
@@ -1552,17 +1913,25 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
             return "boolean"
         if value is None:
             return "null"
-        return "number"
+        return "number" if isinstance(value, (int, float)) else "string"
 
     by_type, by_level = {}, {}
     emitted = 0
     truncated = False
     depth = 0
+    # Binary plists may reference the same collection more than once.
+    seen = set()
     root = [kind(doc), None, None, 0, []]
     stack = [(doc, root, 0)]
     while stack:
         value, node, level = stack.pop()
         t = node[0]
+        if t in ("object", "array"):
+            if id(value) in seen:
+                t = node[0] = "string"
+                value = "(shared reference)"
+            else:
+                seen.add(id(value))
         by_type[t] = by_type.get(t, 0) + 1
         by_level[level] = by_level.get(level, 0) + 1
         depth = max(depth, level)
@@ -1572,7 +1941,9 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
             items = list(enumerate(value))
         else:
             scalar = value
-            if t == "string" and len(value) > JSON_MAX_STRING:
+            if t == "string" and not isinstance(value, str):
+                scalar = f"{len(value):,} bytes" if isinstance(value, bytes) else str(value)
+            elif t == "string" and len(value) > JSON_MAX_STRING:
                 scalar = value[:JSON_MAX_STRING] + "…"
             elif t == "number" and isinstance(value, float) and (
                     value != value or value in (float("inf"), float("-inf"))):
@@ -1606,6 +1977,34 @@ DELIMITED_MAX_CELL = 500
 _DELIMITER_NAMES = {",": "Comma", "\t": "Tab", ";": "Semicolon", "|": "Pipe"}
 
 
+def table_delimiter(name, sample):
+    import csv
+    import os
+    ext = os.path.splitext(name)[1].lower()
+    delimiter = {".tsv": "\t", ".tab": "\t", ".psv": "|"}.get(ext)
+    if delimiter is None:
+        try:
+            delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+        except csv.Error:
+            delimiter = ","
+    return delimiter
+
+
+def table_has_header(sample, rows):
+    import csv
+    try:
+        header = csv.Sniffer().has_header(sample)
+    except csv.Error:
+        header = False
+    if not header and len(rows) > 1:
+        # The sniffer only votes on columns whose type it can tell apart;
+        # a first row of unique non-numbers over numbers is a header too.
+        first = rows[0]
+        header = (all(c and not _number(c) for c in first)
+                  and any(_number(c) for c in rows[1]))
+    return header
+
+
 def delimited_table(fd: int, name: str) -> dict:
     """CSV/TSV rows plus per-column statistics, for the table view.
 
@@ -1615,7 +2014,6 @@ def delimited_table(fd: int, name: str) -> dict:
     """
     import csv
     import io
-    import os
 
     with _rewound(fd) as fh:
         data = fh.read(DELIMITED_MAX_BYTES + 1)
@@ -1623,14 +2021,8 @@ def delimited_table(fd: int, name: str) -> dict:
     text = data[:DELIMITED_MAX_BYTES].decode("utf-8-sig", errors="replace")
     if not text.strip():
         raise RuntimeError("empty file")
-    ext = os.path.splitext(name)[1].lower()
     sample = text[:65536]
-    delimiter = {".tsv": "\t", ".tab": "\t", ".psv": "|"}.get(ext)
-    if delimiter is None:
-        try:
-            delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
-        except csv.Error:
-            delimiter = ","
+    delimiter = table_delimiter(name, sample)
     csv.field_size_limit(DELIMITED_MAX_BYTES)
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows, total = [], 0
@@ -1649,16 +2041,7 @@ def delimited_table(fd: int, name: str) -> dict:
             raise RuntimeError(f"not delimited text: {exc}")
     if not rows:
         raise RuntimeError("no rows")
-    try:
-        header = csv.Sniffer().has_header(sample)
-    except csv.Error:
-        header = False
-    if not header and len(rows) > 1:
-        # The sniffer only votes on columns whose type it can tell apart;
-        # a first row of unique non-numbers over numbers is a header too.
-        first = rows[0]
-        header = (all(c and not _number(c) for c in first)
-                  and any(_number(c) for c in rows[1]))
+    header = table_has_header(sample, rows)
     names = rows[0] if header else []
     body = rows[1:] if header else rows
     data_rows = total - (1 if header else 0)
@@ -1751,7 +2134,7 @@ def _histogram(values: list, bins: int = 14) -> list:
 FFPROBE = "/usr/bin/ffprobe"
 
 
-def probe_media(fd: int) -> dict:
+def probe_media(fd: int, name: str = "") -> dict:
     """Streams, chapters and container facts of a media file, via ffprobe.
 
     ffprobe reads the file through /dev/fd like the archive listers do, and
@@ -1803,12 +2186,14 @@ def probe_media(fd: int) -> dict:
             "codec_id": text(st.get("codec_name"), 40),
             "profile": text(st.get("profile"), 60),
             "language": text(tags.get("language"), 20),
-            "title": text(tags.get("title") or tags.get("handler_name"), 120),
+            "title": text(tags.get("title"), 120),
             "width": st.get("width"), "height": st.get("height"),
             "fps": rate,
             "pix_fmt": text(st.get("pix_fmt"), 30),
             "bits": st.get("bits_per_raw_sample") or st.get("bits_per_sample"),
             "color_transfer": text(st.get("color_transfer"), 30),
+            "color_primaries": text(st.get("color_primaries"), 30),
+            "color_space": text(st.get("color_space"), 30),
             "channels": st.get("channels"),
             "layout": text(st.get("channel_layout"), 40),
             "sample_rate": text(st.get("sample_rate"), 12),
@@ -1822,6 +2207,26 @@ def probe_media(fd: int) -> dict:
             "mimetype": text(tags.get("mimetype"), 60),
         })
     fmt = raw.get("format") or {}
+    formats = (fmt.get("format_name") or "").split(",")
+    container = fmt.get("format_long_name") or fmt.get("format_name")
+    if "mov" in formats and "mp4" in formats:
+        # FFmpeg uses one demuxer name for the entire ISO media family.
+        brand = (fmt.get("tags") or {}).get("major_brand", "").strip().lower()
+        ext = os.path.splitext(name)[1].lower()
+        if brand == "qt":
+            container = "MOV"
+        elif brand.startswith(("3gp", "3g2")):
+            container = brand[:3].upper()
+        elif brand in ("m4a", "m4b", "m4v"):
+            container = brand.upper()
+        elif ext in (".m4a", ".m4b", ".m4v", ".3gp", ".3g2", ".mj2") or (ext == ".mov" and not brand):
+            container = ext[1:].upper()
+        else:
+            container = "MP4"
+    elif "matroska" in formats:
+        container = "WebM" if name.lower().endswith(".webm") else "Matroska"
+    elif "mp3" in formats:
+        container = "MP2" if any(s["codec_id"] == "mp2" for s in streams) else "MP3"
     # Combine format tags and the first audio stream's tags (Vorbis/Opus put
     # metadata on the stream rather than the container), normalizing keys.
     merged = {}
@@ -1848,7 +2253,7 @@ def probe_media(fd: int) -> dict:
     ]
     return {
         "streams": streams, "chapters": chapters,
-        "format": text(fmt.get("format_long_name") or fmt.get("format_name"), 80),
+        "format": text(container, 80),
         "format_name": text(fmt.get("format_name"), 60),
         "duration": num(fmt.get("duration")),
         "bit_rate": text(fmt.get("bit_rate"), 20),
@@ -1863,6 +2268,9 @@ def probe_media(fd: int) -> dict:
         "composer": tag("composer"),
         "publisher": tag("publisher", "label", "organization"),
         "bpm": tag("bpm", "tbpm"),
+        "key": tag("initial_key", "initialkey", "tkey", "key"),
+        "lyrics": tag("lyrics", "unsyncedlyrics", "uslt",
+                      *(key for key in merged if key.startswith(("lyrics-", "lyrics:"))), limit=65536),
         "replaygain": tag("replaygain_track_gain"),
         "encoder": tag("encoder", "encoded_by"),
         "comment": tag("comment", "description", limit=300),
@@ -1923,6 +2331,8 @@ def image_metadata(fd: int, name: str) -> dict:
                                 tags[ExifTags.TAGS.get(k, k)] = v
                         except Exception:
                             pass
+                    from image_tools import exif_tags
+                    out["tags"] = exif_tags(tags)
                     if tags.get("Make") or tags.get("Model"):
                         make = str(tags.get("Make", "")).strip()
                         model = str(tags.get("Model", "")).strip()
@@ -1999,7 +2409,7 @@ def image_metadata(fd: int, name: str) -> dict:
     return out
 
 
-def folder_thumbs(dir_fd: int, names: list, size: int):
+def folder_thumbs(dir_fd: int, names: list, size: int, quality=JPEG_QUALITY):
     """Yield an encoded thumbnail (or None) for each name in a folder.
 
     The worker is given the folder as a descriptor and nothing else, so it
@@ -2035,7 +2445,7 @@ def folder_thumbs(dir_fd: int, names: list, size: int):
                 continue
             try:
                 img, _orig = decode_image(src, size, size)
-                yield encode_cached(img)
+                yield encode_cached(img, quality)
             except Exception:  # one bad file must not end the batch
                 yield None
             finally:
@@ -2114,20 +2524,65 @@ def _7z_archive_info(data: bytes) -> dict:
     return out
 
 
-def office_preview(fd: int, name: str, limit: int) -> dict:
+def _legacy_output(fh, kind):
+    """Text-only last resort for OLE documents, inside the worker jail."""
+    import subprocess
+    import tempfile
+
+    command = {".doc": "catdoc", ".ppt": "catppt", ".xls": "xls2csv"}[kind]
+    with tempfile.TemporaryDirectory(prefix="qv-legacy-") as tmp:
+        src = _stage_office(fh, kind, tmp)
+        args = ["/usr/bin/" + command, "-d", "utf-8"]
+        if kind == ".xls":
+            args.extend(["-b", "\f", "-c", ","])
+        with tempfile.TemporaryFile() as out:
+            subprocess.run([*args, src], cwd=tmp, timeout=4, check=True,
+                           env={"HOME": tmp, "PATH": "/usr/bin:/bin"},
+                           stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
+            out.seek(0)
+            return out.read(4 * 1024 * 1024).decode("utf-8", "replace")
+
+
+def _legacy_sheets(fh):
+    import csv
+    import io
+
+    sheets = []
+    data = _legacy_output(fh, ".xls")
+    for index, text in enumerate(data.split("\f", SHEET_MAX_SHEETS + 1)[:SHEET_MAX_SHEETS + 1]):
+        grid, clipped = {}, False
+        for row, cells in enumerate(csv.reader(io.StringIO(text)), 1):
+            if row > SHEET_MAX_ROWS:
+                clipped = True
+                break
+            clipped |= len(cells) > SHEET_MAX_COLS
+            for col, value in enumerate(cells[:SHEET_MAX_COLS]):
+                if value:
+                    clipped |= len(value) > SHEET_MAX_CELL_CHARS
+                    grid[row, col] = value[:SHEET_MAX_CELL_CHARS]
+        if grid:
+            sheets.append(_sheet_payload(f"Sheet {index + 1}", grid, clipped))
+    return sheets
+
+
+def office_preview(fd: int, name: str, limit: int, engine="builtin") -> dict:
     """Preview an OOXML or ODF document without an office suite.
 
-    Both are zip containers, so the standard library is enough. Prefers the
-    thumbnail the authoring application already embedded — that is its own
-    rendering of page one for the cost of unzipping one member — and falls
-    back to the document's text.
+    Decode the embedded thumbnail here so only pixels and extracted text
+    reach the daemon.
     """
     import zipfile
 
-    out = {"kind": "empty", "image_b64": None, "image_type": None,
-           "text": "", "truncated": False}
+    out = {"kind": "empty", "image_b64": None, "text": "", "truncated": False}
     with _rewound(fd) as fh:
         if not zipfile.is_zipfile(fh):
+            if engine != "builtin":
+                kind = _office_suite_kind(fh)
+                if kind in (".doc", ".ppt"):
+                    text = _legacy_output(fh, kind)
+                    if text.strip():
+                        out.update(kind="text", text=text[:limit], truncated=len(text) > limit)
+                        return out
             raise RuntimeError("not an office document (no zip container)")
         fh.seek(0)
         with zipfile.ZipFile(fh) as zf:
@@ -2136,10 +2591,8 @@ def office_preview(fd: int, name: str, limit: int) -> dict:
             if thumb is not None:
                 import base64
 
-                data, kind = thumb
-                out["kind"] = "image"
-                out["image_b64"] = base64.b64encode(data).decode("ascii")
-                out["image_type"] = kind
+                pixels, geometry = raw_frame(thumb)
+                out.update(geometry, kind="image", image_b64=base64.b64encode(pixels).decode("ascii"))
             text = _office_text(zf, names, limit)
             if text:
                 out["text"] = text[:limit]
@@ -2152,6 +2605,9 @@ def office_preview(fd: int, name: str, limit: int) -> dict:
 
 
 def _embedded_thumbnail(zf, names):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
     for member, kind in (
         ("docProps/thumbnail.jpeg", "jpeg"),
         ("docProps/thumbnail.jpg", "jpeg"),
@@ -2164,7 +2620,12 @@ def _embedded_thumbnail(zf, names):
         if info.file_size > OFFICE_MAX_THUMB_BYTES:
             continue
         with zf.open(member) as fh:
-            return fh.read(OFFICE_MAX_THUMB_BYTES), kind
+            img = QImage.fromData(fh.read(OFFICE_MAX_THUMB_BYTES), kind)
+        if img.isNull():
+            continue
+        if max(img.width(), img.height()) > 1024:
+            img = img.scaled(1024, 1024, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        return img
     return None
 
 
@@ -2255,42 +2716,103 @@ def _office_text(zf, names, limit: int) -> str:
         root = _member_xml(zf, "content.xml")
         return "\n".join(
             "".join(node.itertext()).strip()
-            for node in root.iter(ODF_TEXT + "p")
+            for node in root.iter() if node.tag in (ODF_TEXT + "p", ODF_TEXT + "h")
         )
     return ""
+
+
+def _sheet_info(zf, names):
+    """Inspect stored formulas and chart references, never evaluate cells."""
+    formulas, charts = [], []
+    chart_ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    for title, member in _xlsx_entries(zf, names)[:SHEET_MAX_SHEETS]:
+        root = _member_xml(zf, member)
+        for cell in root.iter(SS + "c"):
+            formula = cell.findtext(SS + "f")
+            if formula:
+                formulas.append(f"{title[:64]}!{cell.get('r', '')[:20]}   ={formula[:512]}")
+            if len(formulas) >= 1000:
+                break
+        if len(formulas) >= 1000:
+            break
+    for name in sorted(names):
+        if name.startswith("xl/charts/chart") and name.endswith(".xml"):
+            root = _member_xml(zf, name)
+            title = " ".join(t.text or "" for t in root.iter(A + "t"))
+            refs = [t.text[:120] for t in root.iter(chart_ns + "f") if t.text]
+            charts.append((title[:160] or f"Chart {len(charts) + 1}")
+                          + "\n" + "\n".join(refs[:20]))
+            if len(charts) >= 100:
+                break
+    return {"Formulas": "\n".join(formulas), "Charts": "\n\n".join(charts)}
+
+
+def _document_info(zf, names, limit):
+    outline = []
+    if "word/document.xml" in names:
+        root = _member_xml(zf, "word/document.xml")
+        for para in root.iter(W + "p"):
+            style = para.find(W + "pPr/" + W + "pStyle")
+            if style is None:
+                continue
+            name = style.get(W + "val", "").lower()
+            if name.startswith(("heading", "title")):
+                outline.append("".join(t.text or "" for t in para.iter(W + "t")))
+    elif "content.xml" in names:
+        root = _member_xml(zf, "content.xml")
+        outline = ["".join(h.itertext()) for h in root.iter(ODF_TEXT + "h")]
+    return {"Outline": "\n".join(outline)[:limit],
+            "Text": _office_text(zf, names, limit)[:limit]}
+
+
+def office_info(fd: int, engine: str) -> dict:
+    """On-demand plain text for a separate view, independent of page rendering."""
+    import json
+    import tempfile
+    import zipfile
+
+    limit = 256 * 1024
+    with _rewound(fd) as fh, tempfile.TemporaryDirectory(prefix="qv-info-") as tmp:
+        kind = _office_suite_kind(fh, packages=True)
+        if kind in (".deckcraft", ".ppt", ".pptx") and engine == "deckcraft":
+            path = _craft_convert(fh, kind, engine, "info", tmp)
+            with open(path, encoding="utf-8") as fp:
+                slides = json.loads(fp.read(4 * 1024 * 1024))["slides"][:500]
+            return {"Notes": "\n\n".join(
+                f"{i}   {slide.get('title') or 'Slide'}\n{slide['notes']}"
+                for i, slide in enumerate(slides, 1) if slide.get("notes"))[:limit]}
+        if kind in (".xls", ".xlsb") and engine == "gridcraft":
+            path = _craft_convert(fh, kind, engine, "xlsx", tmp)
+            with zipfile.ZipFile(path) as zf:
+                return _sheet_info(zf, set(zf.namelist()))
+        if kind in (".rtf", ".doc") and engine == "wordcraft":
+            path = _craft_convert(fh, kind, engine, "md", tmp)
+            with open(path, encoding="utf-8", errors="replace") as fp:
+                body = fp.read(limit)
+            return {"Text": body, "Outline": "\n".join(
+                line.lstrip("# ") for line in body.splitlines() if line.startswith("#"))}
+        with zipfile.ZipFile(fh) as zf:
+            names = set(zf.namelist())
+            if kind == ".xlsx":
+                return _sheet_info(zf, names)
+            return _document_info(zf, names, limit)
 
 
 def office_pages(fd: int, name: str, page_w: int, max_pages: int, start: int = 0,
                  engine: str = "libreoffice", scale: float = 1.0):
     """Yield (page_count, png_bytes) for an office document, as page images.
 
-    A document or slide deck goes to LibreOffice when the system has one —
-    see _office_suite_kind for which, legacy binary formats and RTF
-    included: converted to PDF in here, in the jail, and rendered by the PDF
-    path, so the preview has the document's real fonts, image sizes and
-    positions, text wrap, headers and EMF logos, and a deck has one page per
-    slide. ~1.3 s where the fallback is ~15 ms, which is the price of
-    looking like the document rather than like its text.
-
-    Otherwise — no LibreOffice, a spreadsheet, or a conversion that failed —
-    the document is converted to the HTML subset QTextDocument understands
-    and laid out here: no office suite, no subprocess, ~8 ms to convert and
-    ~7 ms a page. Slide decks and the binary formats have no path through
-    that — a deck's content is absolutely positioned graphics, which
-    QTextDocument cannot lay out — so they raise, and the caller falls back
-    to the thumbnail a deck embeds plus its text, or to the metadata card.
-
-    engine "builtin" skips LibreOffice even where it is installed: the
-    office_engine setting, for people who would rather have the preview now
-    than have it exact.
+    Try the selected Craft reader, then LibreOffice if available.
+    The built-in path never starts a converter. When no page can be
+    rendered the worker falls back to the embedded thumbnail and text.
     """
     import sys
 
-    if engine != "builtin" and office_suite():
+    for reader in _office_readers(engine):
         sent = False
         try:
             for item in _pages_via_office_suite(fd, page_w, max_pages, start,
-                                                scale):
+                                                scale, reader):
                 sent = True
                 yield item
             if sent:
@@ -2298,8 +2820,7 @@ def office_pages(fd: int, name: str, page_w: int, max_pages: int, start: int = 0
         except Exception as exc:
             if sent:
                 raise  # pages already out: a fallback would repeat them
-            print("office suite: %s — using the built-in layout" % exc,
-                  file=sys.stderr)
+            print("office reader %s: %s" % (reader, exc), file=sys.stderr)
     yield from _pages_via_qtextdocument(fd, name, page_w, max_pages, start,
                                         scale)
 
@@ -2348,14 +2869,11 @@ _OLE_SUITE_KINDS = (
 )
 
 
-def _office_suite_kind(fh) -> str:
-    """The extension LibreOffice should see, or "" to leave it to Qt.
+def _office_suite_kind(fh, *, packages=False) -> str:
+    """Choose a safe staging extension from content, never a user filename.
 
-    Word-processor documents and slide decks, in their current and legacy
-    formats, legacy Excel workbooks and RTF. Current spreadsheets are not
-    sent: they have the sheets view, and come here only when that view has
-    already failed. Decided from the content, not the name, which the
-    file's owner chose.
+    The ordinary path leaves modern workbooks to the grid. Converters
+    and metadata readers also handle workbook and DeckCraft packages.
     """
     import zipfile
 
@@ -2375,9 +2893,20 @@ def _office_suite_kind(fh) -> str:
             return ".docx"
         if "ppt/presentation.xml" in names:
             return ".pptx"
+        if packages:
+            if "xl/workbook.xml" in names:
+                return ".xlsx"
+            if "xl/workbook.bin" in names:
+                return ".xlsb"
         if "mimetype" in names:
             with zf.open("mimetype") as m:
-                return _ODF_SUITE_KINDS.get(m.read(64).strip(), "")
+                mime = m.read(64).strip()
+            if packages:
+                if mime == b"application/vnd.storyteller.deckcraft+zip":
+                    return ".deckcraft"
+                if mime == b"application/vnd.oasis.opendocument.spreadsheet":
+                    return ".ods"
+            return _ODF_SUITE_KINDS.get(mime, "")
     return ""
 
 
@@ -2403,17 +2932,72 @@ def _ole_kind(data: bytes) -> str:
     return ""
 
 
+_CRAFT_INPUTS = {
+    "deckcraft": (".deckcraft", ".pptx", ".ppt"),
+    "wordcraft": (".docx", ".doc", ".rtf", ".odt"),
+    "gridcraft": (".xls", ".xlsx", ".xlsb", ".ods"),
+}
+
+
+def _office_readers(engine):
+    if engine in _CRAFT_INPUTS:
+        yield engine
+    if engine != "builtin" and office_suite():
+        yield "libreoffice"
+
+
+def _stage_office(fh, kind, tmp):
+    import os
+
+    src = os.path.join(tmp, "doc" + kind)
+    fh.seek(0)
+    with open(src, "wb") as out:
+        data = fh.read(OFFICE_SUITE_MAX_BYTES + 1)
+        if len(data) > OFFICE_SUITE_MAX_BYTES:
+            raise RuntimeError("too large for the office suite")
+        out.write(data)
+    return src
+
+
+def _craft_convert(fh, kind, engine, target, tmp):
+    """Only worker-selected formats and commands, in the jail's tmpfs."""
+    import os
+    import subprocess
+
+    if kind not in _CRAFT_INPUTS.get(engine, ()) or target not in ("pdf", "xlsx", "md", "info"):
+        raise RuntimeError("unsupported Craft document")
+    src = _stage_office(fh, kind, tmp)
+    result = os.path.join(tmp, "preview." + target)
+    cli = "/usr/bin/" + engine + "-cli"
+    args = [cli, "convert", src, result]
+    with open(result if target == "info" else os.devnull, "wb") as out:
+        if target == "info":
+            args = [cli, "info", src]
+        subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out,
+                       stderr=subprocess.DEVNULL, timeout=6, check=True,
+                       cwd=tmp, env={"HOME": tmp, "PATH": "/usr/bin:/bin",
+                                     "LANG": "C.UTF-8"})
+    if not 0 < os.path.getsize(result) <= OFFICE_SUITE_MAX_BYTES:
+        raise RuntimeError("invalid Craft output")
+    return result
+
+
+def _office_convert(fh, kind, reader, target, tmp):
+    if reader == "libreoffice":
+        if not kind or kind == ".deckcraft":
+            raise RuntimeError("unsupported LibreOffice document")
+        return _suite_convert(fh, kind, target, tmp)
+    return _craft_convert(fh, kind, reader, target, tmp)
+
+
 def _pages_via_office_suite(fd: int, page_w: int, max_pages: int, start: int = 0,
-                            scale: float = 1.0):
-    """Convert with LibreOffice to PDF, then render that like any PDF."""
+                            scale: float = 1.0, reader="libreoffice"):
     import tempfile
 
     with _rewound(fd) as fh:
-        kind = _office_suite_kind(fh)
-        if not kind:
-            raise RuntimeError("not a document LibreOffice is used for")
+        kind = _office_suite_kind(fh, packages=True)
         with tempfile.TemporaryDirectory(prefix="qv-office-") as tmp:
-            pdf = _suite_convert(fh, kind, "pdf", tmp)
+            pdf = _office_convert(fh, kind, reader, "pdf", tmp)
             yield from render_pdf(pdf, page_w, max_pages, start, scale)
 
 
@@ -2433,14 +3017,7 @@ def _suite_convert(fh, kind: str, target: str, tmp: str) -> str:
     soffice = office_suite()
     if not soffice:
         raise RuntimeError("no office suite")
-    src = os.path.join(tmp, "doc" + kind)
-    fh.seek(0)
-    with open(src, "wb") as out:
-        data = fh.read(OFFICE_SUITE_MAX_BYTES + 1)
-        if len(data) > OFFICE_SUITE_MAX_BYTES:
-            raise RuntimeError("too large for the office suite")
-        out.write(data)
-    del data
+    src = _stage_office(fh, kind, tmp)
     # Its own session, so a timeout can take down the whole tree:
     # soffice is a launcher that forks soffice.bin, and killing only
     # the launcher leaves the converter running.
@@ -2473,8 +3050,8 @@ def _pages_via_qtextdocument(fd: int, name: str, page_w: int, max_pages: int,
                              start: int = 0, scale: float = 1.0):
     import zipfile
 
-    from PySide6.QtCore import QRectF, QSizeF, Qt, QUrl
-    from PySide6.QtGui import QImage, QPainter, QTextDocument
+    from PySide6.QtCore import QSizeF, QUrl
+    from PySide6.QtGui import QImage, QTextDocument
 
     page_h = int(page_w * PAGE_RATIO)
     with _rewound(fd) as fh:
@@ -3080,24 +3657,35 @@ def read_workbook(fd: int, name: str = "", engine: str = "libreoffice") -> dict:
     one cell), so a workbook with a million-row sheet costs the same as a
     small one: the daemon is showing a preview, not opening the file.
 
-    A legacy binary .xls has no reader here. When LibreOffice is there and
-    engine allows it, it converts the workbook to xlsx in the jail, and the
-    xlsx reader below reads that — so an old workbook gets the same grid
-    and tabs as a new one, number formats included.
+    Read XML cells directly. Only convert binary workbooks to xlsx.
     """
     import tempfile
     import zipfile
 
     with _rewound(fd) as fh:
-        if zipfile.is_zipfile(fh):
+        binary = not zipfile.is_zipfile(fh)
+        if not binary:
+            with zipfile.ZipFile(fh) as zf:
+                binary = "xl/workbook.bin" in zf.namelist()
+        if not binary:
             sheets = _workbook_sheets(fh)
-        elif (engine != "builtin" and office_suite()
-                and _office_suite_kind(fh) == ".xls"):
-            with tempfile.TemporaryDirectory(prefix="qv-office-") as tmp:
-                with open(_suite_convert(fh, ".xls", "xlsx", tmp), "rb") as xlsx:
-                    sheets = _workbook_sheets(xlsx)
         else:
-            raise RuntimeError("not a spreadsheet")
+            kind = _office_suite_kind(fh, packages=True)
+            if kind not in (".xls", ".xlsb"):
+                raise RuntimeError("not a spreadsheet")
+            for reader in _office_readers(engine):
+                try:
+                    with tempfile.TemporaryDirectory(prefix="qv-office-") as tmp:
+                        path = _office_convert(fh, kind, reader, "xlsx", tmp)
+                        with open(path, "rb") as xlsx:
+                            sheets = _workbook_sheets(xlsx)
+                    break
+                except Exception:
+                    continue
+            else:
+                if engine == "builtin" or kind != ".xls":
+                    raise RuntimeError("no workbook conversion succeeded")
+                sheets = _legacy_sheets(fh)
 
     clipped = len(sheets) > SHEET_MAX_SHEETS
     sheets = sheets[:SHEET_MAX_SHEETS]
@@ -3204,6 +3792,15 @@ def _xlsx_sheets(zf, names) -> list:
         ]
     formats = _xlsx_formats(zf, names)
 
+    entries = _xlsx_entries(zf, names)
+    sheets = []
+    for sheet_name, member in entries[:SHEET_MAX_SHEETS]:
+        grid, clipped = _xlsx_grid(zf, member, shared, formats)
+        sheets.append(_sheet_payload(sheet_name, grid, clipped))
+    return sheets
+
+
+def _xlsx_entries(zf, names):
     rels = {}
     if "xl/_rels/workbook.xml.rels" in names:
         root = _member_xml(zf, "xl/_rels/workbook.xml.rels")
@@ -3228,11 +3825,7 @@ def _xlsx_sheets(zf, names) -> list:
             )
         ]
 
-    sheets = []
-    for sheet_name, member in entries[:SHEET_MAX_SHEETS]:
-        grid, clipped = _xlsx_grid(zf, member, shared, formats)
-        sheets.append(_sheet_payload(sheet_name, grid, clipped))
-    return sheets
+    return entries
 
 
 def _xlsx_grid(zf, member: str, shared: list, formats: dict) -> tuple:
@@ -4305,7 +4898,7 @@ def _epub_image(zf, base: str, node, images: dict, buf: list):
 
 
 def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
-                  code_style: str = "native") -> dict:
+                  code_style: str = "native", *, notes=True, siblings=None) -> dict:
     """Render Markdown to self-contained HTML, for the WebEngine view.
 
     Returns {"html", "toc", "stats"} where toc is [{title, level, id}, ...].
@@ -4326,6 +4919,13 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
 
     base = text_stats(data, text)
     palette = book_theme(theme)
+
+    if notes:
+        from notes import Note
+        if name.lower().endswith((".mmd", ".mermaid")):
+            text = "```mermaid\n" + text + "\n```"
+        note = Note(text, siblings or {})
+        text = note.text
 
     # Python-Markdown requires a blank line before a list; GFM allows
     # starting a list immediately after a paragraph line.
@@ -4360,9 +4960,11 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
     text_for_md = "\n".join(fixed_lines)
 
     md = markdown.Markdown(
-        extensions=["fenced_code", "tables", "sane_lists",
+        extensions=["fenced_code", "tables", "sane_lists", "footnotes",
                     TocExtension(permalink=False)],
     )
+    if notes:
+        note.register(md)
     body = md.convert(text_for_md)
 
     # Flatten nested toc_tokens into [{title, level, id}].
@@ -4424,6 +5026,8 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
                 rendered = highlight(raw_code, lexer, formatter)
             except ClassNotFound:
                 pass
+        if notes and lang.lower() == "mermaid":
+            return note.placeholder("mermaid", raw_code, f'<pre>{_html.escape(raw_code)}</pre>')
         lang_html = f'<span class="code-lang">{_html.escape(lang)}</span>' if lang else "<span></span>"
         return (
             f'<div class="code-block">'
@@ -4449,7 +5053,7 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
 
     def replace_alert(match):
         kind = match.group(1).upper()
-        cls, label = alert_labels.get(kind, ("note", kind.title()))
+        cls, label = alert_labels.get(kind, (kind.lower(), kind.title()))
         rest = match.group(2)
         return (
             f'<blockquote class="alert alert-{cls}">'
@@ -4458,7 +5062,7 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
         )
 
     body = re.sub(
-        r'<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:<br\s*/?>)?\s*(.*?)</p>',
+        r'<blockquote>\s*<p>\[!([a-z][a-z0-9-]{0,31})\][+-]?\s*(?:<br\s*/?>)?\s*(.*?)</p>',
         replace_alert, body, flags=re.I | re.S,
     )
 
@@ -4472,6 +5076,9 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
         '<li class="task"><input type="checkbox" checked disabled> ', body,
     )
 
+    if notes:
+        body = note.finish(body, palette)
+
     # Wrap tables for horizontal scroll on narrow panels.
     body = re.sub(r'<table>(.*?)</table>',
                   r'<div class="table-wrap"><table>\1</table></div>',
@@ -4483,7 +5090,9 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
     accent = "#58a6ff" if QColor_lightness(palette["bg"]) < 128 else "#0969da"
 
     doc_html = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'">
+<style>
 :root {{ color-scheme: {"dark" if QColor_lightness(palette["bg"]) < 128 else "light"}; }}
 * {{ box-sizing: border-box; }}
 body {{
@@ -4494,6 +5103,9 @@ body {{
     word-wrap: break-word;
 }}
 .md-body {{ max-width: 860px; margin: 0 auto; }}
+.note-embed {{ white-space: pre-wrap; display: block; padding: 12px; border-left: 3px solid {accent}; background: {row_alt}; }}
+.wikilink {{ color: {accent}; }}
+math[display="block"] {{ overflow-x: auto; padding: 0.5em; }}
 h1, h2, h3, h4, h5, h6 {{
     color: {palette["head"]}; font-weight: 650; line-height: 1.28;
     margin: 1.4em 0 0.55em 0;
@@ -4585,7 +5197,10 @@ kbd {{
         "links": len(re.findall(r"(?<!!)\[[^\]]+\]\(", text)),
         "code_blocks": text.count("```") // 2 + text.count("~~~") // 2,
     }
-    return {"html": doc_html, "toc": toc, "stats": stats}
+    result = {"html": doc_html, "toc": toc, "stats": stats}
+    if notes:
+        result["notes"] = note.info
+    return result
 
 
 def QColor_lightness(hex_colour: str) -> int:

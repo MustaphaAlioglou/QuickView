@@ -37,6 +37,54 @@ def lexer_for(name, text):
 
 
 @unittest.skipIf(pygments is None, "Pygments is not installed")
+class Shiki(unittest.TestCase):
+    code = "# 🎵\r\ndef greet(name):\r\n    return 'Hi ' + name\r\n"
+
+    def preview(self, theme=None):
+        return renderers.highlight_text(io.BytesIO(self.code.encode()), "hello.py", 4096,
+                                         shiki_theme=theme)
+
+    def test_missing_or_slow_shiki_keeps_the_pygments_preview(self):
+        import subprocess
+        from unittest.mock import patch
+        expected = self.preview()
+        self.assertEqual(expected["engine"], "Pygments")
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("node", 3)):
+            with patch("subprocess.run", side_effect=error) as run:
+                self.assertEqual(self.preview("nord"), expected)
+                run.assert_called_once()
+
+    def test_default_and_large_previews_do_not_launch_node(self):
+        from unittest.mock import patch
+        with patch("subprocess.run") as run:
+            self.preview()
+            renderers.highlight_text(io.BytesIO(b"plain prose"), "note.txt", 100, shiki_theme="nord")
+            data = b"X" * (renderers.HIGHLIGHT_MAX_BYTES + 1)
+            doc = renderers.highlight_text(io.BytesIO(data), "a.py", len(data), shiki_theme="nord")
+            self.assertFalse(doc["spans"])
+            run.assert_not_called()
+
+    def test_real_shiki_preserves_outline_and_uses_qt_offsets(self):
+        import shutil
+        from pathlib import Path
+        if not (shutil.which("node") and
+                (Path(renderers.__file__).parent / "shiki/node_modules/shiki").is_dir()):
+            self.skipTest("Optional Shiki is not installed")
+        original = self.preview()
+        doc = self.preview("github-dark")
+        self.assertEqual(doc["engine"], "Shiki")
+        self.assertEqual(doc["text"], original["text"])
+        self.assertEqual(doc["outline"], original["outline"])
+        self.assertEqual(doc["stats"], original["stats"])
+        self.assertNotEqual(doc["styles"], original["styles"])
+        data = doc["text"].encode("utf-16-le")
+        tokens = [data[start * 2:(start + length) * 2].decode("utf-16-le")
+                  for start, length, _ in doc["spans"]]
+        self.assertIn("def", tokens)
+        self.assertIn("return", tokens)
+
+
+@unittest.skipIf(pygments is None, "Pygments is not installed")
 class Shebangs(unittest.TestCase):
     def test_plain_interpreters(self):
         for line, want in [
@@ -110,6 +158,51 @@ class Shebangs(unittest.TestCase):
 
 @unittest.skipIf(pygments is None, "Pygments is not installed")
 class Extensions(unittest.TestCase):
+    def test_configuration_and_vector_languages(self):
+        for name, source, language in [
+            ("konsolerc", "[Desktop Entry]\nDefaultProfile=rd.profile", "INI"),
+            ("kdeglobals", "[General]\nColorScheme=Dark", "INI"),
+            (".env.local", "EDITOR=vim", "Bash"),
+            (".profile", "export EDITOR=vim", "Bash"),
+            ("Work.profile", "[General]\nName=Work", "INI"),
+            ("catalog.xcstrings", '{"key": true}', "JSON"),
+            ("session.har", '{"log": {}}', "JSON"),
+            ("settings.jsonc", '{"key": true}', "JSON"),
+            ("logo.svg", '<svg width="24"/>', "XML"),
+        ]:
+            with self.subTest(name=name):
+                doc = renderers.highlight_text(io.BytesIO(source.encode()), name, 4096)
+                self.assertEqual(doc["lexer"], language)
+                self.assertTrue(doc["spans"])
+                if name == "konsolerc":
+                    self.assertIn(["§", "Desktop Entry", 1, 0], doc["outline"])
+
+    def test_source_and_build_files_have_a_formatter(self):
+        for ext in ("swift m mm c cc cpp cxx h hh hpp cs java kt kts go rs py pyi pyw "
+                    "rb rake gemspec js mjs cjs jsx ts tsx cts php sh bash zsh ksh fish "
+                    "command sql css scss sass less yaml yml toml ini cfg conf properties "
+                    "env mk make dockerfile cmake gitignore editorconfig gitattributes "
+                    "xcconfig entitlements strings stringsdict log crash diff patch").split():
+            with self.subTest(ext=ext):
+                self.assertTrue(lexer_for("file." + ext, "name: value\n# note"))
+
+    def test_utf16_strings_keep_the_original_text(self):
+        text = '"name" = "Über";'
+        doc = renderers.highlight_text(io.BytesIO(text.encode("utf-16")), "Base.strings", 4096)
+        self.assertEqual(doc["text"], text)
+
+    def test_timed_subtitles_preserve_source_and_readable_dialogue(self):
+        for ext, source in [
+            ("srt", "1\n00:00:01,000 --> 00:00:02,000\n<i>Hello, world</i>"),
+            ("vtt", "WEBVTT\n\nid\n00:01.000 --> 00:02.000 align:start\nHello, world"),
+            ("ass", "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\i1}Hello, world"),
+            ("ssa", "[Events]\nDialogue: Marked=0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello, world"),
+        ]:
+            with self.subTest(ext=ext):
+                doc = renderers.highlight_text(io.BytesIO(source.encode()), "captions." + ext, 4096)
+                self.assertEqual(doc["text"], source)
+                self.assertEqual(doc["cues"][0][-1], "Hello, world")
+
     def test_a_known_extension_needs_no_shebang(self):
         self.assertEqual(lexer_for("a.py", "import os\n"), "Python")
 

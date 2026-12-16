@@ -31,6 +31,20 @@ def solid(w, h, colour=QColor(10, 200, 30, 255), fmt=None):
     return img
 
 
+class ZoomRender(unittest.TestCase):
+    def test_zoom_rasterizes_vectors_at_requested_resolution(self):
+        from PySide6.QtCore import QBuffer, QIODevice
+        source = QBuffer()
+        source.setData(b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">'
+                       b'<rect width="32" height="32" fill="red"/></svg>')
+        source.open(QIODevice.ReadOnly)
+        img, dims = renderers.decode_image(source, 512, 512, zoom=True)
+        self.assertEqual(dims, "64×32")
+        self.assertEqual((img.width(), img.height()), (512, 256))
+        self.assertEqual(img.pixelColor(255, 50), QColor("red"))
+        self.assertEqual(img.pixelColor(256, 50).alpha(), 0)
+
+
 class RawFrameGuard(unittest.TestCase):
     """image_from_raw is fed by the process that just parsed a hostile file.
 
@@ -418,6 +432,45 @@ class KraDecoding(unittest.TestCase):
 
     def png(self, w, h, colour):
         return renderers._encode(solid(w, h, colour))
+
+    def test_design_packages_use_embedded_previews(self):
+        for name, member in (("art.sketch", "previews/preview.png"),
+                             ("art.procreate", "QuickLook/Thumbnail.png"),
+                             ("a.dwfx", "Metadata/Thumbnail.png"),
+                             ("b.dwf", "Sheet/thumbnail.png")):
+            with self.subTest(name=name):
+                _, orig = self.decoded(build_kra({member: self.png(30, 24, QColor("teal"))}), name)
+                self.assertEqual(orig, "30×24")
+
+    def test_dwf_uses_declared_thumbnail_instead_of_a_random_image(self):
+        for member, xml in [
+            ("manifest.xml", b'<x:Resource xmlns:x="dwf" x:role="thumbnail" x:href="Sheet/id.png"/>'),
+            ("_rels/.rels", b'<Relationship Type="metadata/thumbnail" Target="/Sheet/id.png"/>'),
+        ]:
+            img, orig = self.decoded(build_kra({
+                member: xml, "other.png": self.png(10, 10, QColor("red")),
+                "Sheet/id.png": self.png(20, 18, QColor("blue")),
+            }), "drawing.dwf")
+            self.assertEqual(orig, "20×18")
+
+    def test_sigma_camera_preview(self):
+        import struct
+        from PySide6.QtCore import QBuffer, QIODevice
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        self.assertTrue(solid(52, 32).save(buf, "JPEG"))
+        section = struct.pack("<4s6I", b"SECi", 0x20000, 2, 18, 52, 32, 0) + bytes(buf.data())
+        directory = struct.pack("<4sIIII4sI", b"SECd", 0x20000, 1, 4, len(section), b"IMA2", 4 + len(section))
+        _, orig = self.decoded(b"FOVb" + section + directory, "photo.x3f")
+        self.assertEqual(orig, "52×32")
+
+    def test_dwg_embedded_preview(self):
+        import struct
+        png = self.png(25, 27, QColor("teal"))
+        head = b"AC1027".ljust(13, b"\0") + struct.pack("<I", 64)
+        dwg = head.ljust(80, b"\0") + struct.pack("<IBBII", len(png)+14, 1, 6, 94, len(png)) + png
+        _, orig = self.decoded(dwg, "drawing.dwg")
+        self.assertEqual(orig, "25×27")
 
     def test_the_merged_image_is_the_preview(self):
         img, orig = self.decoded(

@@ -13,7 +13,7 @@ for arg in "$@"; do
             cat <<'USAGE'
 Usage: ./uninstall.sh [--purge]
 
-Removes the daemon, the Dolphin service menu, the launcher on PATH, and the
+Removes the daemon, file manager actions and Settings, the launcher on PATH, and the
 preview cache and logs.
 
   --purge   also delete ~/.config/quickview (your settings) and the
@@ -23,6 +23,9 @@ USAGE
         *) echo "uninstall: unknown option $arg (try --help)" >&2; exit 2 ;;
     esac
 done
+
+# Restore file manager settings before removing the backups or stopping the daemon.
+python3 "$DIR/integrations.py" uninstall
 
 # The daemon first: disabling before the unit file goes away is what stops
 # systemd leaving a dangling symlink in graphical-session.target.wants.
@@ -41,7 +44,6 @@ pkill -f "^$DIR/.venv/bin/python $DIR/quickview.py" 2>/dev/null || true
 # think an instance is already running.
 rm -f "${XDG_RUNTIME_DIR:-/tmp}/quickview-$(id -u)"
 
-rm -f "$HOME/.local/share/kio/servicemenus/quickview-servicemenu.desktop"
 
 # Only our own symlink: someone else's quickview on PATH is not ours to
 # delete, so check where it points before removing it.

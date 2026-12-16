@@ -24,11 +24,11 @@ and only draws them.
 import os
 from string import Template
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QTextFormat
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QTextFormat, QTransform
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QHeaderView, QHBoxLayout, QLabel, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
+    QApplication, QButtonGroup, QFrame, QGridLayout, QHeaderView, QHBoxLayout, QLabel, QPlainTextEdit,
+    QGraphicsScene, QGraphicsView, QMenu, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTextEdit, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -126,11 +126,11 @@ STYLE = Template("""
     #seg QPushButton:hover { color: $text; }
     #seg QPushButton:checked { background-color: $btn_hover; color: $text_bright; }
     #barBtn {
-        background-color: $surface; color: $text_soft;
+        background-color: $btn; color: $text_soft;
         border: 1px solid $line; border-radius: 7px;
         font-size: 13px; padding: 0;
     }
-    #barBtn:hover { background-color: $btn; }
+    #barBtn:hover { background-color: $btn_hover; }
     #barBtn:checked { background-color: $btn_hover; color: $text_bright; }
 
     #banner { border-bottom: 1px solid $line; }
@@ -141,6 +141,11 @@ STYLE = Template("""
 
     #statusBar { background-color: $bg; border-top: 1px solid $line; }
     #statusBar QLabel { color: $text_faint; font-size: 11px; }
+    #statusBar QPushButton {
+        background: $btn; color: $text; border: none; border-radius: 4px;
+        padding: 2px 9px; font-size: 11px;
+    }
+    #statusBar QPushButton:hover { background: $btn_hover; }
     #statusSep { background-color: $line; }
 
     #inspector { background-color: $bg_alt; border: none;
@@ -171,11 +176,13 @@ STYLE = Template("""
     }
     #inspSym { color: $text; font-size: 12px; }
     #inspLine { color: $text_muted; font-size: 11px; }
-    #inspCopy {
-        background-color: $bg; border: 1px solid $line; border-radius: 6px;
+    #inspCopy, #inspAction {
+        background-color: $btn; border: 1px solid $line; border-radius: 6px;
         color: $text_soft; padding: 0;
     }
-    #inspCopy:hover { background-color: $btn; }
+    #inspAction { min-height: 26px; font-size: 12px; color: $text; }
+    #inspCopy:hover, #inspAction:hover, #inspAction:focus { background-color: $btn_hover; }
+    #inspAction:pressed { background-color: $accent; color: $accent_text; }
 """)
 
 
@@ -229,7 +236,9 @@ class InfoBar(QFrame):
         lay.addWidget(icon, 0, Qt.AlignVCenter)
         lay.addSpacing(14)
         self._cells = QHBoxLayout()
-        self._cells.setSpacing(0)
+        self._cells.setSpacing(12)
+        self._stats = []
+        self._icon = icon
         lay.addLayout(self._cells)
         lay.addStretch(1)
         self._controls = QHBoxLayout()
@@ -242,14 +251,16 @@ class InfoBar(QFrame):
             item = self._cells.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
+        self._stats.clear()
+        captions = []
         for i, stat in enumerate(s for s in stats if s and s[1] not in (None, "")):
+            captions.append(f"{stat[0]}  {stat[1]}")
+            sep = None
             if i:
                 sep = QFrame()
                 sep.setObjectName("statSep")
                 sep.setFixedSize(1, 26)
-                self._cells.addSpacing(12)
                 self._cells.addWidget(sep, 0, Qt.AlignVCenter)
-                self._cells.addSpacing(12)
             cell = QVBoxLayout()
             cell.setContentsMargins(0, 0, 0, 0)
             cell.setSpacing(1)
@@ -268,6 +279,25 @@ class InfoBar(QFrame):
             holder.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             holder.setLayout(cell)
             self._cells.addWidget(holder, 0, Qt.AlignVCenter)
+            self._stats.append((holder, sep))
+        self._icon.setToolTip("\n".join(captions))
+        self._fit_stats()
+
+    def _fit_stats(self):
+        # Reserve controls at their natural widths, then fit whole cells.
+        # All values remain available via the file icon on a narrow screen.
+        remaining = (self.contentsRect().width() - self.layout().contentsMargins().left() * 2
+                     - self._icon.width() - 14 - self._controls.sizeHint().width() - 12)
+        for holder, separator in self._stats:
+            remaining -= holder.sizeHint().width() + (25 if separator else 0)
+            holder.setVisible(remaining >= 0)
+            if separator:
+                separator.setVisible(remaining >= 0)
+
+    def event(self, event):
+        if event.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show) and hasattr(self, "_controls"):
+            self._fit_stats()
+        return super().event(event)
 
     def add_control(self, widget):
         self._controls.addWidget(widget, 0, Qt.AlignVCenter)
@@ -324,9 +354,13 @@ class StatusBar(QFrame):
         super().__init__()
         self.setObjectName("statusBar")
         self.setFixedHeight(28)
-        self._lay = QHBoxLayout(self)
-        self._lay.setContentsMargins(14, 0, 14, 0)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 0, 14, 0)
+        row.setSpacing(10)
+        self._lay = QHBoxLayout()
         self._lay.setSpacing(10)
+        self._lay.addStretch(1)
+        row.addLayout(self._lay, 1)
 
     def set_parts(self, left=(), right=()):
         while self._lay.count():
@@ -429,6 +463,22 @@ class _Item(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class _FitLabel(QLabel):
+    """Elide after layout so the neighbouring date and scrollbar keep their space."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setToolTip(text)
+        self.setText(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(
+            self.toolTip(), Qt.ElideMiddle, self.contentsRect().width()))
+
+
 class Inspector(QScrollArea):
     """The right-hand panel: titled sections of facts about the file."""
 
@@ -491,17 +541,14 @@ class Inspector(QScrollArea):
     def kv(self, key: str, value, colour: str = None):
         k = QLabel(key)
         k.setObjectName("inspKey")
-        v = QLabel(str(value))
+        v = _FitLabel(str(value))
         v.setObjectName("inspVal")
-        v.setTextFormat(Qt.PlainText)
         v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        v.setMaximumWidth(SIDE_WIDTH - 110)
-        v.setToolTip(str(value))
-        metrics = v.fontMetrics()
-        v.setText(metrics.elidedText(str(value), Qt.ElideMiddle, SIDE_WIDTH - 115))
         if colour:
             v.setStyleSheet(f"color: {colour};")
-        self._row(k, v)
+        row = self._row(k, v)
+        row.layout().setStretch(0, 0)
+        row.layout().setStretch(1, 1)
 
     def big(self, value: str, sub: str = ""):
         v = QLabel(value)
@@ -575,11 +622,8 @@ class Inspector(QScrollArea):
                 pic.setPixmap(icon.pixmap(16, 16))
                 pic.setFixedWidth(18)
                 lay.addWidget(pic)
-            label = QLabel()
+            label = _FitLabel(name)
             label.setObjectName("inspVal")
-            label.setText(label.fontMetrics().elidedText(
-                name, Qt.ElideMiddle, SIDE_WIDTH - 140))
-            label.setToolTip(name)
             val = QLabel(value)
             val.setObjectName("inspKey")
             lay.addWidget(label, 1)
@@ -597,11 +641,8 @@ class Inspector(QScrollArea):
             tag.setObjectName("inspBadge")
             tag.setFixedSize(18, 18)
             tag.setAlignment(Qt.AlignCenter)
-            label = QLabel()
+            label = _FitLabel(name)
             label.setObjectName("inspSym")
-            label.setText(label.fontMetrics().elidedText(
-                name, Qt.ElideRight, SIDE_WIDTH - 110 - 14 * min(level, 4)))
-            label.setToolTip(name)
             num = QLabel(str(right))
             num.setObjectName("inspLine")
             lay.addWidget(tag)
@@ -615,27 +656,66 @@ class Inspector(QScrollArea):
         label.setWordWrap(True)
         self._add(label)
 
-    def field(self, text: str, copy_note=None):
+    def field(self, text: str, on_copy):
         """A monospaced value with a copy button: a path, a selector."""
-        box = QLabel()
+        box = _FitLabel(text)
         box.setObjectName("inspField")
-        box.setText(box.fontMetrics().elidedText(text, Qt.ElideMiddle,
-                                                  SIDE_WIDTH - 90))
-        box.setToolTip(text)
         box.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        btn = QPushButton("⧉")
+        btn = QPushButton()
+        icon = QIcon.fromTheme("edit-copy")
+        if icon.isNull():
+            btn.setText("⧉")
+        else:
+            btn.setIcon(icon)
+        btn.setAccessibleName("Copy")
         btn.setObjectName("inspCopy")
         btn.setFixedSize(30, 28)
         btn.setToolTip("Copy")
         btn.setFocusPolicy(Qt.NoFocus)
 
-        def copy():
-            QApplication.clipboard().setText(text)
-            if copy_note:
-                copy_note("Copied")
-
-        btn.clicked.connect(copy)
+        btn.clicked.connect(on_copy)
         self._row(box, btn)
+
+    def file_actions(self, actions, open_menu):
+        row = self._add(QWidget())
+        grid = QGridLayout(row)
+        grid.setContentsMargins(0, 2, 0, 0)
+        grid.setSpacing(6)
+        # Keep long action names readable at narrow sidebar widths.
+        available = (self.width() - 54) // 2
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        from PySide6.QtGui import QFontMetrics
+        metrics = QFontMetrics(font)
+        index = 0
+        for label, callback in actions[:6]:
+            button = QPushButton(label)
+            button.setObjectName("inspAction")
+            if callback is None:
+                button.setMenu(open_menu(button))
+            else:
+                button.clicked.connect(callback)
+            button.setToolTip(label)
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            wide = metrics.horizontalAdvance(label) + (26 if callback is None else 10) > available
+            if wide:
+                index += index % 2
+            span = 2 if wide else 1
+            grid.addWidget(button, index // 2, index % 2, 1, span)
+            index += span
+        if len(actions) > 6:
+            button = QPushButton("More Actions")
+            button.setObjectName("inspAction")
+            menu = QMenu(button)
+            for label, callback in actions[6:]:
+                if callback is None:
+                    menu.addMenu(open_menu(menu))
+                else:
+                    menu.addAction(label).triggered.connect(callback)
+            button.setMenu(menu)
+            grid.addWidget(button, (index + 1) // 2, 0, 1, 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
 
     def note(self, text: str):
         label = QLabel(text)
@@ -728,25 +808,80 @@ class _Gutter(QWidget):
     def paintEvent(self, event):
         self._view.paint_gutter(event)
 
+    def mousePressEvent(self, event):
+        view = self._view
+        line = view.cursorForPosition(event.position().toPoint()).blockNumber() + 1
+        view.fold(line)
+
+
+class _Minimap(QWidget):
+    def __init__(self, edit):
+        super().__init__(edit)
+        self.setFixedWidth(64)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Jump to Line")
+        edit.verticalScrollBar().valueChanged.connect(self.update_map)
+
+    def update_map(self, *_):
+        self.update()
+
+    def paintEvent(self, event):
+        edit = self.parent()
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(edit.theme["bg_alt"]))
+        count = edit.blockCount()
+        height = self.height()
+        rows = min(count, max(1, height // 2))
+        painter.setPen(QColor(edit.theme["text_muted"]))
+        for i in range(rows):
+            block = edit.document().findBlockByNumber(i * count // rows)
+            text = block.text()[:100]
+            if text.strip():
+                y = i * height // rows
+                painter.drawLine(3 + (len(text) - len(text.lstrip())) // 2, y,
+                                 4 + len(text) // 2, y)
+        start = edit.firstVisibleBlock().blockNumber()
+        end = edit.cursorForPosition(edit.viewport().rect().bottomRight()).blockNumber()
+        colour = QColor(edit.theme["text"])
+        colour.setAlpha(48)
+        painter.fillRect(0, start * height // count, self.width(), max(4, (end + 1 - start) * height // count), colour)
+
+    def mousePressEvent(self, event):
+        edit = self.parent()
+        line = int(edit.blockCount() * event.position().y() / max(1, self.height()))
+        edit.go_to_line(max(1, min(edit.blockCount(), line + 1)))
+
+    mouseMoveEvent = mousePressEvent
+
 
 class CodeView(QPlainTextEdit):
     """Read-only text with line numbers, for source files and raw views."""
 
-    def __init__(self, theme: dict):
+    def __init__(self, theme: dict, settings=None):
         super().__init__()
         self.theme = theme
+        settings = settings or {}
         self.setReadOnly(True)
         self.setFrameShape(QFrame.NoFrame)
-        font = QFont("monospace")
+        family = settings.get("code_font", "monospace")
+        if not all(c.isalnum() or c in " -_." for c in family):
+            family = "monospace"
+        font = QFont(family)
         font.setStyleHint(QFont.Monospace)
-        font.setPointSizeF(max(self.font().pointSizeF() - 0.5, 8))
+        font.setPixelSize(settings.get("code_size", 12))
         self.setFont(font)
         self.setStyleSheet(
             f"QPlainTextEdit {{ background-color: {theme['bg']};"
             f" color: {theme['text_dim']}; border: none;"
-            f" padding: 6px 4px; font-size: 12px; }}"
+            f" padding: 6px 4px; font-size: {font.pixelSize()}px; font-family: '{family}'; }}"
         )
+        self.ensurePolished()
+        self.setTabStopDistance(settings.get("code_indent", 4) * self.fontMetrics().horizontalAdvance(" "))
+        self.folds = {}
+        self.collapsed = set()
         self._gutter = _Gutter(self)
+        self.minimap = _Minimap(self)
+        self.show_minimap(settings.get("code_minimap") == "on")
         self.blockCountChanged.connect(self._update_width)
         self.updateRequest.connect(self._update_gutter)
         self.cursorPositionChanged.connect(self._mark_line)
@@ -756,8 +891,14 @@ class CodeView(QPlainTextEdit):
         digits = max(len(str(max(1, self.blockCount()))), 3)
         return 18 + self.fontMetrics().horizontalAdvance("9") * digits
 
+    def show_minimap(self, show):
+        self.minimap.setVisible(show)
+        self._update_width()
+
     def _update_width(self, *_):
-        self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+        right = 0 if self.minimap.isHidden() else self.minimap.width()
+        self.setViewportMargins(self.gutter_width(), 0, right, 0)
+        self.minimap.update()
 
     def _update_gutter(self, rect, dy):
         if dy:
@@ -768,6 +909,8 @@ class CodeView(QPlainTextEdit):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         cr = self.contentsRect()
+        self.minimap.setGeometry(self.viewport().geometry().right() + 1, cr.top(),
+                                 self.minimap.width(), cr.height())
         self._gutter.setGeometry(QRect(cr.left(), cr.top(),
                                        self.gutter_width(), cr.height()))
 
@@ -781,7 +924,34 @@ class CodeView(QPlainTextEdit):
         self.setExtraSelections([sel])
         self._gutter.update()
 
+    def fold(self, line):
+        if line not in self.folds:
+            return
+        self.collapsed.symmetric_difference_update({line})
+        self._apply_folds()
+
+    def _apply_folds(self):
+        hidden_until = 0
+        doc = self.document()
+        block = doc.firstBlock()
+        while block.isValid():
+            number = block.blockNumber() + 1
+            visible = number > hidden_until
+            if number in self.collapsed:
+                hidden_until = max(hidden_until, self.folds[number])
+            if visible != block.isVisible():
+                block.setVisible(visible)
+                block.setLineCount(1 if visible else 0)
+            block = block.next()
+        doc.markContentsDirty(0, doc.characterCount())
+        self.viewport().update()
+        self._gutter.update()
+
     def go_to_line(self, line: int):
+        parents = {first for first in self.collapsed if first < line <= self.folds[first]}
+        if parents:
+            self.collapsed -= parents
+            self._apply_folds()
         block = self.document().findBlockByNumber(max(line - 1, 0))
         if not block.isValid():
             return
@@ -789,6 +959,28 @@ class CodeView(QPlainTextEdit):
         cursor.setPosition(block.position())
         self.setTextCursor(cursor)
         self.centerCursor()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.folds:
+            return
+        painter = QPainter(self.viewport())
+        painter.setPen(QColor(self.theme["line"]))
+        block = self.firstVisibleBlock()
+        step = self.tabStopDistance()
+        while block.isValid():
+            rect = self.blockBoundingGeometry(block).translated(self.contentOffset())
+            if rect.top() > event.rect().bottom():
+                break
+            if block.isVisible() and rect.bottom() >= event.rect().top():
+                text = block.text()[:128]
+                prefix = text[:len(text)-len(text.lstrip())]
+                width = self.fontMetrics().horizontalAdvance(prefix.replace("\t", " " * max(1,round(step/self.fontMetrics().horizontalAdvance(" ")))))
+                for i in range(min(24, round(width/step))):
+                    x = round(self.contentOffset().x()+self.document().documentMargin()+step*i)
+                    painter.drawLine(x,round(rect.top()),x,round(rect.bottom()))
+            block = block.next()
+        painter.end()
 
     def paint_gutter(self, event):
         p = QPainter(self._gutter)
@@ -806,6 +998,8 @@ class CodeView(QPlainTextEdit):
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 p.setPen(bright if number == current else muted)
+                if number + 1 in self.folds:
+                    p.drawText(0, top, 12, height, Qt.AlignCenter, "›" if number+1 in self.collapsed else "⌄")
                 p.drawText(0, top, self._gutter.width() - 10, height,
                            Qt.AlignRight, str(number + 1))
             block = block.next()
@@ -813,6 +1007,65 @@ class CodeView(QPlainTextEdit):
             bottom = top + round(self.blockBoundingRect(block).height())
             number += 1
         p.end()
+
+
+class GridDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        # Uniform sizing otherwise takes the last icon as the size of every tile.
+        return self.parent().gridSize() - QSize(12, 8)
+
+
+class ImageView(QGraphicsView):
+    """Keep the scene in original image pixels, even for a downsampled preview."""
+
+    fitted = Signal(int)
+
+    def __init__(self, pix, dims, theme):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))
+        self.setFrameShape(QFrame.NoFrame)
+        self.setBackgroundBrush(QColor(theme["bg"]))
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        try:
+            w, h = map(int, dims.split("×"))
+            if not (0 < w <= 10_000_000 and 0 < h <= 10_000_000):
+                raise ValueError
+        except ValueError:
+            w, h = pix.width(), pix.height()
+        self.setSceneRect(0, 0, w, h)
+        self.item = self.scene().addPixmap(pix)
+        self.item.setTransformationMode(Qt.SmoothTransformation)
+        self.set_image(pix)
+        self.auto_fit = True
+
+    def set_image(self, pix):
+        rect = self.sceneRect()
+        self.item.setPixmap(pix)
+        self.item.setTransform(QTransform.fromScale(
+            rect.width() / pix.width(), rect.height() / pix.height()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.auto_fit:
+            self.fit()
+
+    def fit(self):
+        self.auto_fit = True
+        box = self.maximumViewportSize()
+        rect = self.sceneRect()
+        if min(box.width(), box.height()) <= 24:
+            return
+        scale = min(1, (box.width() - 24) / rect.width(),
+                    (box.height() - 24) / rect.height())
+        self.setTransform(QTransform.fromScale(scale, scale))
+        self.centerOn(rect.center())
+        self.fitted.emit(max(1, round(scale * 100)))
+
+    def zoom(self, percent):
+        self.auto_fit = False
+        self.setTransform(QTransform.fromScale(percent / 100, percent / 100))
 
 
 class ImageCanvas(QLabel):

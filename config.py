@@ -20,7 +20,7 @@ INI rather than TOML because tomllib is Python 3.11 and this project
 supports 3.10. Precedence is environment variable, then file, then default:
 the env var stays useful for trying a setting without editing anything.
 
-Read once at startup. The daemon is resident, so changing the file takes
+Settings changes are reloaded by the desktop app. Manual edits also take
 effect on:
 
     systemctl --user restart quickview.service
@@ -28,6 +28,8 @@ effect on:
 
 import configparser
 import os
+
+import craft
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
@@ -39,6 +41,8 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "quickview.conf")
 # The bounds are there so a typo degrades to something usable instead of a
 # daemon that will not start or a cache that eats the disk.
 _SETTINGS = {
+    "highlighter": ("preview", str, "pygments", "QUICKVIEW_HIGHLIGHTER", None, None),
+    "shiki_theme": ("preview", str, "auto", "QUICKVIEW_SHIKI_THEME", None, None),
     "code_style": ("preview", str, "one-dark", "QUICKVIEW_CODE_STYLE",
                    None, None),
     "book_theme": ("preview", str, "paper", "QUICKVIEW_BOOK_THEME",
@@ -56,8 +60,34 @@ _SETTINGS = {
                         8, 8192),
 }
 
+# Keep the same file/env precedence for per-view preferences.
+for _section, _entries in {
+    "engines": {"notes_preview": "on", "notes_links": "off", "smart_compare": "on",
+                "project_preview": "on", "code_insights": "on", "photo_insights": "on",
+                "pdf_insights": "on", "media_insights": "on", "extra_readers": "on"},
+    "renderers": {"enhanced_previews": "on", "preview_cache": "on", "creative_projects": "on",
+                  "craft_disabled": "none", **{kind + "_renderer": "auto" for kind in craft.TYPES}},
+    "general": {"close_on_blur": "on", "follow_dolphin": "on"},
+    "appearance": {"accent": "system", "icon_theme": "system", "corner_radius": (12, 0, 32),
+                   "sidebar_width": (270, 250, 460), "position": "centre", "open_mode": "default"},
+    "images": {"image_zoom": (0, 0, 800), "image_background": "panel",
+               "image_filmstrip": (0, 0, 1), "image_metadata": (1, 0, 1)},
+    "folders": {"folder_mode": "grid", "folder_zoom": (100, 50, 200), "folder_sort": "name",
+                "show_hidden": "off", "thumbnail_limit": (240, 0, 240), "thumbnail_quality": (85, 40, 100)},
+    "media": {"media_volume": (100, 0, 100), "media_autoplay": "on", "media_loop": "off",
+              "media_artwork": "on", "media_subtitles": "off"},
+    "code": {"code_size": (12, 8, 30), "code_font": "monospace", "code_indent": (4, 1, 12),
+             "code_wrap": "on", "code_minimap": "off"},
+    "shortcuts": {"find_key": "Ctrl+F", "fullscreen_key": "F11", "source_key": "Ctrl+U",
+                  "pin_key": "Ctrl+Shift+P"},
+    "actions": {"action_order": "default", "disabled_actions": "none"},
+}.items():
+    for _key, _value in _entries.items():
+        _default, _lo, _hi = _value if isinstance(_value, tuple) else (_value, None, None)
+        _SETTINGS[_key] = (_section, type(_default), _default, "QUICKVIEW_" + _key.upper(), _lo, _hi)
+
 DEFAULT_FILE = """\
-# QuickView settings. Restart the daemon to apply changes:
+# QuickView settings. To force a reload after manual changes:
 #     systemctl --user restart quickview.service
 #
 # Every value below is the built-in default, shown for reference. Delete a
@@ -65,6 +95,11 @@ DEFAULT_FILE = """\
 # with the matching QUICKVIEW_* environment variable.
 
 [preview]
+# Optional Shiki uses the system Node.js and QuickView's local Shiki install.
+# auto picks GitHub Dark or Light to match the preview panel.
+highlighter = pygments
+shiki_theme = auto
+
 # Pygments style for source files: dracula, gruvbox-dark, nord, monokai,
 # native, solarized-dark … anything Pygments ships.
 code_style = one-dark
@@ -81,32 +116,39 @@ text_limit_kb = 1024
 # How many pages of a PDF or office document to render at most.
 pdf_max_pages = 50
 
-# How office documents are laid out: Word (docx, odt), slide decks (pptx,
-# ppsx, odp), and the legacy doc, xls, ppt and rtf.
-#
-#   libreoffice  exact: the document as LibreOffice shows it — fonts, photos
-#                in place, text wrap, headers, a page per slide. ~1-2 s on
-#                first open, cached after that. Used only when LibreOffice
-#                is installed; otherwise this behaves like builtin.
-#   builtin      fast: QuickView's own layout, ~50 ms. Text, headings,
-#                tables and images, but no text wrap, headers or EMF logos.
-#                A deck shows the thumbnail it embeds; doc, xls, ppt and rtf
-#                show the file's details only.
+# libreoffice keeps automatic Office routing for existing installations.
+# builtin disables all external Office layout and legacy readers.
 office_engine = libreoffice
 
+[engines]
+notes_preview = on
+# Allow same-folder note and image reads for backlinks and embedded content.
+notes_links = off
+smart_compare = on
+project_preview = on
+code_insights = on
+photo_insights = on
+pdf_insights = on
+media_insights = on
+extra_readers = on
+
+[renderers]
+# Automatic tries installed ArtCraft tools for Office and project files.
+# Ordinary images, SVG and PDF keep their native views by default.
+enhanced_previews = on
+creative_projects = on
+preview_cache = on
+document_renderer = auto
+spreadsheet_renderer = auto
+presentation_renderer = auto
+pdf_renderer = auto
+image_renderer = auto
+raw_renderer = auto
+vector_renderer = auto
+
 [appearance]
-# How the panel itself is painted.
-#
-#   quicklook  the default: a fixed dark panel with the close button top
-#              left, the same on every desktop and independent of your
-#              Plasma colour scheme.
-#   breeze     takes its colours from your Plasma colour scheme instead —
-#              light or dark, with your accent colour — and puts the close
-#              button on the right, where Plasma's own windows put it.
-#
-# On a light Plasma scheme, pair breeze with a light code_style above: the
-# two settings are independent, and the default one-dark is written for a
-# dark background, so its greys are close to unreadable on a pale one.
+# breeze follows the desktop's Qt palette, including its accent colour.
+# quicklook keeps a fixed dark panel with the close button on the left.
 panel_theme = quicklook
 
 [logging]
@@ -138,6 +180,17 @@ memory_cache_mb = 96
 # The palettes themselves live in renderers.BOOK_THEMES, which runs in the
 # jail — this is the list a person may type, and a test keeps the two equal.
 _CHOICES = {
+    **{kind + "_renderer": ("auto", "builtin", app) + (("libreoffice",) if app in craft.OFFICE else ())
+       for kind, app in craft.TYPES.items()},
+    **{name: ("on", "off") for name, setting in _SETTINGS.items() if setting[2] in ("on", "off")},
+    "position": ("centre", "remember"),
+    "open_mode": ("default", "choose"),
+    "image_background": ("panel", "checker", "white", "black"),
+    "folder_mode": ("grid", "list", "tree", "treemap"),
+    "folder_sort": ("name", "size", "modified", "kind"),
+    "highlighter": ("pygments", "shiki"),
+    "shiki_theme": ("auto", "github-dark", "github-light", "dracula",
+                    "nord", "one-dark-pro", "dark-plus", "light-plus"),
     "book_theme": ("paper", "sepia", "dark", "gruvbox-dark", "gruvbox-light"),
     # The panel's own colours. Same reasoning as book_theme: a typo here
     # would otherwise leave the window with no palette at all.
@@ -161,11 +214,11 @@ def _clamp(value, low, high):
 
 def load(path: str = CONFIG_FILE) -> dict:
     """Every setting, resolved. Never raises: bad input falls back."""
-    parsed = configparser.ConfigParser()
+    parsed = configparser.ConfigParser(interpolation=None)
     try:
         parsed.read(path, encoding="utf-8")
     except (OSError, configparser.Error):
-        parsed = configparser.ConfigParser()  # unreadable or malformed
+        parsed = configparser.ConfigParser(interpolation=None)  # unreadable or malformed
 
     out = {}
     for name, (section, kind, default, env, low, high) in _SETTINGS.items():
@@ -205,3 +258,32 @@ def write_default_if_missing(path: str = CONFIG_FILE) -> bool:
         return True
     except OSError:
         return False  # read-only home, or a race with another daemon
+
+
+def save(changes, path):
+    """Update only the selected preferences, preserving comments and unknown keys."""
+    from pathlib import Path
+    import re
+    from integrations import atomic_write
+
+    path = Path(path).resolve()
+    text = path.read_text() if path.exists() else DEFAULT_FILE
+    parsed = configparser.ConfigParser(interpolation=None)
+    parsed.read_string(text)
+    for key, value in changes.items():
+        section = _SETTINGS[key][0]
+        if "\n" in str(value) or "\r" in str(value):
+            raise ValueError(f"Invalid value for {key}")
+        header = re.search(rf"(?m)^\s*\[{section}\][^\n]*", text)
+        line = f"{key} = {value}"
+        if not header:
+            text += f"\n[{section}]\n{line}\n"
+            continue
+        start = header.end()
+        end = text.find("\n[", start)
+        if end < 0:
+            end = len(text)
+        body, count = re.subn(rf"(?im)^[ \t]*{key}[ \t]*[:=].*$",
+                              lambda _: line, text[start:end])
+        text = text[:start] + (body if count else "\n" + line + body) + text[end:]
+    atomic_write(path, text)

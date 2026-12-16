@@ -5,6 +5,10 @@
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PY="$DIR/.venv/bin/python"
 
+if [[ $# == 1 && ( $1 == --settings || $1 == --setup ) ]]; then
+    exec "$PY" "$DIR/settings.py" "$1"
+fi
+
 # Fast path: if the daemon is already running, just hand it the paths and
 # skip Qt startup entirely. The compiled client does this in well under a
 # millisecond; client.py is the fallback for machines that had no Rust

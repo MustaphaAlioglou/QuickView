@@ -38,6 +38,7 @@ Frames are encoded images (PNG, or JPEG for the cache copy of a
 photograph), with one exception: the "image" op sends two, the first being
 raw ARGB32 pixels — the header carries "w", "h", "stride", "fmt" and
 "orig" — and the second the encoded copy for the daemon's disk cache.
+Zoom requests omit the cache copy and prefetch requests omit the raw frame.
 Compressing pixels to move them between two processes on one machine cost
 more than the decode did; see renderers.raw_frame and encode_cached.
 
@@ -74,7 +75,7 @@ def recv_request(sock: socket.socket) -> tuple[dict, int]:
     fds = array.array("i")
     header = b""
     # The fd rides on the first recvmsg; the JSON may need more reads.
-    chunk, anc, _flags, _addr = sock.recvmsg(4, socket.CMSG_SPACE(4))
+    chunk, anc, _flags, _addr = sock.recvmsg(4, socket.CMSG_SPACE(8))
     for level, type_, data in anc:
         if level == socket.SOL_SOCKET and type_ == socket.SCM_RIGHTS:
             fds.frombytes(data[: len(data) - (len(data) % fds.itemsize)])
@@ -86,7 +87,12 @@ def recv_request(sock: socket.socket) -> tuple[dict, int]:
         if not part:
             raise RuntimeError("truncated request body")
         header += part
-    return json.loads(header), fds[0]
+    job = json.loads(header)
+    job.pop("merge_fd", None)
+    job.pop("second_fd", None)
+    if len(fds) == 2:
+        job["merge_fd" if job.get("op") == "craft_export" else "second_fd"] = fds[1]
+    return job, fds[0]
 
 
 def main() -> int:
@@ -107,7 +113,7 @@ def main() -> int:
     src = QFile()
     # A folder arrives as a directory descriptor, which QFile will not open;
     # the "thumbs" op reads files relative to it instead.
-    if job.get("op") != "thumbs" and not src.open(
+    if job.get("op") not in ("thumbs", "action", "compare") and not src.open(
             fd, QIODevice.OpenModeFlag.ReadOnly):
         send(sock, json.dumps({"ok": False, "error": "cannot open fd"}).encode())
         return 1
@@ -125,7 +131,8 @@ def main() -> int:
             # daemon paint immediately; the encoded copy that follows is
             # only for its disk cache, so that cost lands in here, after the
             # image is already on screen, instead of in front of it.
-            img, orig = renderers.decode_image(src, job["max_w"], job["max_h"])
+            zoom = job.get("zoom", False)
+            img, orig = renderers.decode_image(src, job["max_w"], job["max_h"], zoom=zoom)
             # "raw": False is the daemon's prefetch, which only warms the
             # disk cache — sending it pixels it will drop is megabytes of
             # copying for nothing.
@@ -136,7 +143,7 @@ def main() -> int:
                 raw, geom = renderers.raw_frame(img)
             state["header"] = True
             send(sock, json.dumps(
-                {"ok": True, "count": 2 if want_raw else 1,
+                {"ok": True, "count": 2 if want_raw and not zoom else 1,
                  "orig": orig, **geom}
             ).encode())
             if want_raw:
@@ -144,14 +151,21 @@ def main() -> int:
             # Read back by the daemon's cache-hit path, which still takes
             # the dimensions from this chunk — Qt carries it through JPEG as
             # a comment marker as well as through PNG's tEXt.
-            img.setText("QuickView:OrigSize", orig)
-            send(sock, renderers.encode_cached(img))
+            if not zoom:
+                img.setText("QuickView:OrigSize", orig)
+                send(sock, renderers.encode_cached(img))
         elif op == "pdf":
             first = True
-            for count, png in renderers.render_pdf(
-                src, job["page_w"], job["max_pages"], job.get("start", 0),
-                job.get("scale", 1.0),
-            ):
+            if job.get("engine") == "pdfcraft":
+                import craft_worker
+                import resource
+                resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
+                # QtPdf needs a large virtual address reservation. Limit the CLI separately.
+                pages = craft_worker.pdf_pages(fd, src, job)
+            else:
+                pages = renderers.render_pdf(src, job["page_w"], job["max_pages"],
+                                             job.get("start", 0), job.get("scale", 1.0))
+            for count, png in pages:
                 if first:
                     header(count)
                     first = False
@@ -159,12 +173,35 @@ def main() -> int:
             if first:  # a zero-page document
                 header(0)
         elif op == "text":
+            def enrich(doc):
+                if job.get("structure"):
+                    import source_info
+                    source_info.enrich(doc, job["name"])
+
+            def preview(doc):
+                enrich(doc)
+                header(2)
+                send(sock, json.dumps(doc).encode())
+
             doc = renderers.highlight_text(
                 src, job.get("name", ""), job["limit"],
-                job.get("style", "one-dark"),
+                job.get("style", "one-dark"), shiki_theme=job.get("shiki_theme"),
+                on_preview=preview,
             )
-            header(1)
+            if state["header"]:
+                doc = {key: doc[key] for key in ("engine", "styles", "spans")}
+            else:
+                enrich(doc)
+                header(1)
             send(sock, json.dumps(doc).encode())
+        elif op == "pdf_details":
+            import resource
+            import pdf_info
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
+            resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+            details = pdf_info.inspect(fd, job["limit"], job.get("page"))
+            header(1)
+            send(sock, json.dumps(details).encode())
         elif op == "pdfsearch":
             # Answers with JSON, not pixels: the rectangles are already in
             # page pixels, so the daemon paints them without owning a parser
@@ -173,6 +210,59 @@ def main() -> int:
             send(sock, json.dumps(renderers.search_pdf(
                 src, job.get("query", ""), job["page_w"], job["max_pages"],
             )).encode())
+        elif op in ("creative", "craft_export"):
+            import resource
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
+            resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+            if op == "creative":
+                import creative
+                doc = creative.preview(fd, job["name"], job["app"], job["width"], job.get("index", 0))
+                data = json.dumps(doc).encode()
+            else:
+                import craft_worker
+                data = craft_worker.export(fd, job)
+            if not data or len(data) > 60 << 20:
+                raise ValueError("Expected a result up to 60 MiB.")
+            header(1)
+            send(sock, data)
+        elif op == "compare":
+            import compare_worker
+            frames = compare_worker.compare(fd, job["second_fd"], job)
+            header(len(frames))
+            for data in frames:
+                send(sock, data)
+        elif op == "extra":
+            import extra_formats
+            import resource
+            from score_formats import AUP3_MAX_BYTES
+            # AUP3 needs one full-size private SQLite snapshot.
+            limit = AUP3_MAX_BYTES if job["name"].lower().endswith(".aup3") else 64 << 20
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+            resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+            doc = extra_formats.decode(fd, job)
+            header(1)
+            send(sock, json.dumps(doc).encode())
+        elif op in ("mail", "mail_attachment"):
+            import mail_preview
+            payload = mail_preview.render(src, job)
+            header(1)
+            send(sock, payload)
+        elif op == "image_export":
+            import image_tools
+            payload = image_tools.export(src, job)
+            header(1)
+            send(sock, payload)
+        elif op == "action":
+            import action_worker
+            import resource
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
+            resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+            data = action_worker.perform(fd, job)
+            if len(data) > action_worker.MAX_OUTPUT:
+                raise ValueError("Result exceeds the 60 MiB export limit.")
+            header(1 if data else 0)
+            if data:
+                send(sock, data)
         elif op == "archive":
             # Takes the raw descriptor, not the QFile: zipfile/tarfile want a
             # Python file object and the external listers read /dev/fd.
@@ -180,27 +270,38 @@ def main() -> int:
             send(sock, json.dumps(
                 renderers.list_archive(fd, job.get("name", ""))
             ).encode())
-        elif op == "imgmeta":
+        elif op == "av_info":
+            import av_insights
+            import resource
+            resource.setrlimit(resource.RLIMIT_FSIZE, (16 << 20, 16 << 20))
+            resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+            payload = av_insights.decode(fd, job["kind"], job.get("stream", 0))
             header(1)
-            send(sock, json.dumps(
-                renderers.image_metadata(fd, job.get("name", ""))).encode())
+            send(sock, payload)
+        elif op == "imgmeta":
+            meta = renderers.image_metadata(fd, job.get("name", ""))
+            if job.get("photo_insights") and os.path.exists("/usr/bin/exiftool"):
+                import av_insights
+                av_insights.enrich_photo(fd, meta)
+            header(1)
+            send(sock, json.dumps(meta).encode())
         elif op == "probe":
             header(1)
-            send(sock, json.dumps(renderers.probe_media(fd)).encode())
+            send(sock, json.dumps(renderers.probe_media(fd, job.get("name", ""))).encode())
         elif op == "csv":
             header(1)
             send(sock, json.dumps(
                 renderers.delimited_table(fd, job.get("name", ""))).encode())
         elif op == "json":
             header(1)
-            send(sock, json.dumps(renderers.json_tree(fd)).encode())
+            send(sock, json.dumps(renderers.json_tree(fd, name=job.get("name", ""))).encode())
         elif op == "thumbs":
             names = job.get("names") or []
             if not isinstance(names, list):
                 raise RuntimeError("names must be a list")
             names = names[:renderers.FOLDER_THUMB_MAX]
             header(len(names))
-            for thumb in renderers.folder_thumbs(fd, names, job.get("size", 160)):
+            for thumb in renderers.folder_thumbs(fd, names, job.get("size", 160), job.get("quality", 85)):
                 # Zero length is the end-of-stream marker, so a file that
                 # could not be read is one NUL byte instead.
                 send(sock, thumb or b"\0")
@@ -208,7 +309,8 @@ def main() -> int:
             # One archive member's bytes, chunked to stay under the
             # daemon's frame cap. Read whole first: the header has to say
             # how many frames follow, and a failure must come before it.
-            data = renderers.read_archive_member(fd, job.get("member", ""))
+            data = renderers.read_archive_member(
+                fd, job.get("member", ""), archive_name=job.get("name", ""))
             chunk = 4 * 1024 * 1024
             parts = [data[i:i + chunk] for i in range(0, len(data), chunk)]
             header(len(parts))
@@ -236,13 +338,32 @@ def main() -> int:
                 send(sock, png)
             if first:
                 raise RuntimeError("no pages laid out")
-        elif op == "mdhtml":
+        elif op == "canvas":
+            import notes
+            if os.fstat(fd).st_size > 4 << 20:
+                raise ValueError("Canvas exceeds 4 MiB")
+            doc = notes.canvas(os.pread(fd, 4 << 20, 0))
             header(1)
-            send(sock, json.dumps(renderers.markdown_html(
+            send(sock, json.dumps(doc).encode())
+        elif op == "mdhtml":
+            related = {}
+            if "second_fd" in job:
+                import notes
+                directory = job["second_fd"]
+                try:
+                    text = os.pread(fd, renderers.MARKDOWN_MAX_BYTES, 0).decode("utf-8", "replace")
+                    related = notes.siblings(directory, job["name"], text)
+                except OSError:
+                    pass
+                finally:
+                    os.close(directory)
+            doc = renderers.markdown_html(
                 fd, job.get("name", ""),
                 job.get("theme", renderers.DEFAULT_BOOK_THEME),
-                job.get("style", "native"),
-            )).encode())
+                job.get("style", "native"), notes=job.get("notes", True), siblings=related,
+            )
+            header(1)
+            send(sock, json.dumps(doc).encode())
         elif op == "markdown":
             # Page images, like the office and epub paths: Qt's Markdown
             # parser runs in here, and the daemon only ever sees pixels.
@@ -292,6 +413,11 @@ def main() -> int:
             send(sock, json.dumps(renderers.read_workbook(
                 fd, job.get("name", ""), job.get("engine", "libreoffice")
             )).encode())
+        elif op == "officeinfo":
+            header(1)
+            send(sock, json.dumps(renderers.office_info(
+                fd, job.get("engine", "builtin")
+            )).encode())
         elif op == "office":
             # Two shapes of answer, and the header says which: laid-out
             # page images when the document can be rendered, or a JSON
@@ -318,7 +444,7 @@ def main() -> int:
                 print("office_pages: %s" % exc, file=sys.stderr)
             if first:  # nothing rendered — fall back to thumbnail and text
                 doc = renderers.office_preview(
-                    fd, job.get("name", ""), job["limit"]
+                    fd, job.get("name", ""), job["limit"], job.get("engine", "builtin")
                 )
                 state["header"] = True
                 send(sock, json.dumps(

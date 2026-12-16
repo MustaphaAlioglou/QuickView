@@ -30,8 +30,8 @@ Here, the whole pipeline runs in the jail:
 Wire protocol on the socket, both directions: 4-byte big-endian length +
 JSON. The daemon sends {"op": "media", ...} once (with the media fd and the
 frame memfd attached), then control messages ("play", "pause", "seek",
-"volume", "mute", "rate", "ack"). This side replies with "meta", "frame",
-"position", "eof" and "error" messages.
+"volume", "mute", "rate", "audio", "subtitle", "ack"). This side replies
+with "meta", "frame", "position", "subtitle", "eof" and "error" messages.
 """
 
 import array
@@ -83,7 +83,7 @@ def main() -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QFile, QIODevice, QSocketNotifier, Qt
     from PySide6.QtGui import QGuiApplication, QImage
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+    from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QVideoSink
 
     app = QGuiApplication([sys.argv[0]])
 
@@ -103,6 +103,7 @@ def main() -> int:
 
     player = QMediaPlayer()
     audio = QAudioOutput()
+    audio.setVolume(job.get("volume", 1.0))
     player.setAudioOutput(audio)
     sink = QVideoSink()
     player.setVideoOutput(sink)
@@ -118,13 +119,8 @@ def main() -> int:
             app.quit()  # daemon dismissed the preview and closed its end
             return False
 
-    def on_frame(frame):
-        if not frame.isValid():
-            return
-        if not state["free"]:
-            return  # daemon is behind; drop this frame rather than race it
-        img = frame.toImage()
-        if img.isNull():
+    def send_image(img):
+        if not state["free"] or img.isNull():
             return
         if img.width() > max_w or img.height() > max_h:
             img = img.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -144,10 +140,28 @@ def main() -> int:
         }):
             state["free"].append(slot)
 
+    def on_frame(frame):
+        if frame.isValid() and state["free"]:
+            send_image(frame.toImage())
+
+    def cover_art():
+        # Embedded artwork is metadata, not a video frame.
+        if job.get("artwork", True) and not player.hasVideo():
+            cover = player.metaData().value(QMediaMetaData.Key.CoverArtImage)
+            if isinstance(cover, QImage):
+                send_image(cover)
+
     sink.videoFrameChanged.connect(on_frame)
+    player.metaDataChanged.connect(cover_art)
+    sink.subtitleTextChanged.connect(
+        lambda *args: safe_send({"t": "subtitle", "text": sink.subtitleText()[:2048]}))
+
+    state["subtitle"] = 0 if job.get("subtitles") else -1
 
     def on_status(status):
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+        if status == QMediaPlayer.MediaStatus.LoadedMedia and player.subtitleTracks():
+            player.setActiveSubtitleTrack(state["subtitle"])
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             safe_send({"t": "eof"})
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
             safe_send({"t": "error", "error": "unsupported or corrupt media"})
@@ -199,6 +213,11 @@ def main() -> int:
                 player.pause()
             elif op == "seek":
                 player.setPosition(int(msg["position"]))
+            elif op == "audio" and 0 <= msg.get("index", -1) < len(player.audioTracks()):
+                player.setActiveAudioTrack(msg["index"])
+            elif op == "subtitle" and -1 <= msg.get("index", -2) < len(player.subtitleTracks()):
+                state["subtitle"] = msg["index"]
+                player.setActiveSubtitleTrack(state["subtitle"])
             elif op == "volume":
                 audio.setVolume(float(msg["volume"]))
             elif op == "mute":
@@ -225,7 +244,10 @@ def main() -> int:
     notifier.activated.connect(on_control)
 
     player.setSourceDevice(src)
-    player.play()
+    if job.get("autoplay", True):
+        player.play()
+    else:
+        player.pause()
     rc = app.exec()
     player.stop()
     return rc

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Installs QuickView for the current user: dependencies, the Dolphin
-# service menu, a launcher on PATH and the background daemon.
+# Install the per-user launcher, Settings and the preview daemon.
 set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -190,6 +189,17 @@ else
     pip_install_qt
 fi
 
+# Only local wheels are imported by workers. Keep optional views independent.
+for deps in 'Pillow>=10' 'pymupdf>=1.24' 'pypdf>=5' 'duckdb>=1.2' 'fonttools>=4' 'tree-sitter>=0.25 tree-sitter-python tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c tree-sitter-cpp tree-sitter-java'; do
+    PYTHONNOUSERSITE=1 PIP_USER=0 "$PY" -m pip install --quiet --only-binary=:all: $deps ||
+        echo "  Optional preview tools unavailable: $deps"
+done
+
+if command -v npm >/dev/null && [ -f "$DIR/shiki/package-lock.json" ]; then
+    (cd "$DIR/shiki" && npm install --ignore-scripts --no-audit --no-fund --no-save) ||
+        echo "  Optional math, diagram and Shiki support unavailable."
+fi
+
 # Optional: syntax highlighting for the text preview. A missing Pygments
 # costs colour, nothing else, so a failure here is not fatal. With
 # --system-site-packages this now finds a distro Pygments too, so on most
@@ -202,6 +212,13 @@ if ! reachable_in_jail "$(module_dir pygments)"; then
     PIP_USER=0 "$PY" -m pip install --ignore-installed Pygments ||
         echo "  (skipped — previews will be plain text)"
 fi
+
+for pair in yaml:PyYAML cryptography:cryptography ruff:ruff jsbeautifier:jsbeautifier sqlparse:sqlparse; do
+    if ! reachable_in_jail "$(module_dir "${pair%%:*}")"; then
+        PIP_USER=0 "$PY" -m pip install --ignore-installed "${pair#*:}" ||
+            echo "Optional ${pair#*:} unavailable. Related tools may be disabled."
+    fi
+done
 
 chmod +x "$DIR/bin/quickview"
 
@@ -224,17 +241,7 @@ else
     echo "rustc not found — using client.py (previews stay correct, ~15 ms slower)."
 fi
 
-# Dolphin context-menu entry ("Quick Look"), rendered from the template so
-# the repo can live at any path. KDE requires the .desktop file in
-# servicemenus to carry the executable bit.
-mkdir -p "$HOME/.local/share/kio/servicemenus"
-MENU_DEST="$HOME/.local/share/kio/servicemenus/quickview-servicemenu.desktop"
-# Remove any prior entry first. An older install symlinked this path back to
-# the repo template; without this rm, the redirect below would follow that
-# symlink and truncate its own source before sed could read it.
-rm -f "$MENU_DEST"
-sed "s|@DIR@|$DIR|" "$DIR/quickview-servicemenu.desktop" > "$MENU_DEST"
-chmod +x "$MENU_DEST"
+"$PY" "$DIR/integrations.py" install
 
 # Command on PATH (handy for terminal use: `quickview somefile`).
 mkdir -p "$HOME/.local/bin"
@@ -282,10 +289,8 @@ EOF
     setsid "$DIR/bin/quickview" --daemon >/dev/null 2>&1 < /dev/null &
 fi
 
-echo "Installed."
-echo
-echo "To get macOS-style Space previews, bind the shortcut in Dolphin:"
-echo "  1. Open Dolphin"
-echo "  2. Menu > Configure > Configure Keyboard Shortcuts..."
-echo "  3. Search for 'Quick Look'"
-echo "  4. Click it, choose Custom, and press Space"
+echo "Installed. Open QuickView Settings or run quickview --setup to configure previews."
+if [[ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/quickview/integrations.json" &&
+      -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" && -t 0 ]]; then
+    "$DIR/bin/quickview" --setup
+fi

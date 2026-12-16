@@ -86,12 +86,19 @@ class Stylesheets(unittest.TestCase):
                     self.assertNotIn("$", css)
 
 
-class DefaultLookUnchanged(unittest.TestCase):
-    """The default is the look the project is named after; pin it."""
+class DefaultLook(unittest.TestCase):
+    """Quick Look is the default, with desktop colours available on request."""
 
-    def test_the_signature_colours_are_what_they_always_were(self):
+    def test_dark_panel_has_distinct_surfaces_and_dividers(self):
         values = theme.QUICKLOOK
-        self.assertEqual(values["bg"], "#222226")
+        self.assertEqual(values["bg"], "#1c1c1c")
+        self.assertEqual(values["bg_alt"], "#242424")
+        for key in ("btn", "border", "line", "close_bg"):
+            self.assertEqual(values[key], "#3b3b3b")
+        for key in ("accent", "sel_tree", "sel_table"):
+            colour = QColor(values[key])
+            self.assertEqual(colour.saturation(), 0)
+            self.assertGreater(colour.lightness(), QColor(values["line"]).lightness())
         self.assertEqual(values["close_hover"], "#ff5f57")  # traffic-light red
         self.assertEqual(values["radius_panel"], "12px")
         self.assertEqual(values["close_side"], "left")
@@ -109,6 +116,20 @@ class DefaultLookUnchanged(unittest.TestCase):
             config.load("/nonexistent/quickview.conf")["panel_theme"],
             "quicklook",
         )
+
+    def test_system_themes_with_flat_surfaces_keep_visible_dividers_and_labels(self):
+        role = QPalette.ColorRole
+        for bg, fg in (("#1c1c1c", "#eeeeee"), ("#fafafa", "#181818")):
+            palette = QPalette()
+            for surface in (role.Window, role.AlternateBase, role.Mid):
+                palette.setColor(surface, QColor(bg))
+            palette.setColor(role.WindowText, QColor(fg))
+            palette.setColor(QPalette.Disabled, role.WindowText, QColor(bg))
+            values = theme.load("breeze", palette)
+            self.assertEqual(values["bg"], bg)
+            shade = QColor(bg).lightness()
+            for key, minimum in (("bg_alt", 8), ("line", 30), ("text_faint", 120)):
+                self.assertGreaterEqual(abs(QColor(values[key]).lightness() - shade), minimum)
 
     def test_the_setting_is_documented_in_the_template_file(self):
         # Both names have to appear, or the file the user is handed on first
@@ -189,12 +210,23 @@ class ASchemeChange(BuildsWindows, unittest.TestCase):
         self.assertEqual(window.theme["bg"], "#1b1e20")
 
     def test_quicklook_ignores_it(self):
-        # The whole point of the default theme is that it looks the same
+        # The whole point of the fixed theme is that it looks the same
         # whatever the desktop is set to.
         window = self.build("quicklook")
         before = dict(window.theme)
         self.send_palette_change(window, self.dark_palette())
         self.assertEqual(window.theme, before)
+
+
+class IconThemes(BuildsWindows, unittest.TestCase):
+    def test_files_render_even_without_a_matching_icon_theme(self):
+        from PySide6.QtGui import QIcon
+        original = QIcon.themeName()
+        self.addCleanup(QIcon.setThemeName, original)
+        QIcon.setThemeName("quickview-test-missing")
+        window = self.build("breeze")
+        for name, folder in (("docs", True), ("unusual.qvunknown", False)):
+            self.assertFalse(window._file_icon(name, folder).pixmap(24).isNull())
 
 
 if __name__ == "__main__":

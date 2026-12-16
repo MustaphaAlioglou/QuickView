@@ -10,70 +10,50 @@
 
 """Panel palettes.
 
-The window has always been a Quick Look impression: a fixed dark panel with
-a circular close button top left, drawn the same on every desktop and
-ignoring the Plasma colour scheme entirely. That is still the default and
-still the point — it is what the project set out to look like.
-
-`breeze` is the alternative for people who would rather the previewer
-matched the rest of their desktop. It takes its colours from the running
-QPalette, which under Plasma is the user's own scheme, so it follows a
-light theme, a dark one and an accent colour without being told.
-
-Both themes are the same set of tokens, so there is one stylesheet in
-quickview.py rather than two to keep in step. The quicklook values below
-are the literals that were previously written into those stylesheets, which
-is what makes the default look byte-identical to what it replaced.
-
-Tokens are substituted with string.Template ($name), not str.format: CSS is
-mostly braces, and doubling every one of them to escape it is a bug waiting
-to be written.
+Quick Look uses a fixed dark palette by default.
+Breeze follows the desktop through QPalette.
 """
 
-# Every colour token, with the values the panel has always used. Some of
-# these are a shade apart from each other (#2a2a2e against #2b2b30) and a
-# tidier palette would merge them — but merging would change the default
-# look, and the default look is not what this change is for.
 QUICKLOOK = {
     # Surfaces, back to front.
-    "bg": "#222226",            # the panel itself
-    "bg_alt": "#26262b",        # sidebar, alternating table rows
-    "surface": "#2b2b30",       # menus, table headers, tabs
-    "surface_alt": "#2a2a2e",   # text inputs, an unrendered page
-    "surface_head": "#2f2f36",  # a spreadsheet's own header row
-    "border": "#3c3c40",        # panel and menu outline
-    "line": "#34343a",          # gridlines, dividers
+    "bg": "#1c1c1c",            # the panel itself
+    "bg_alt": "#242424",        # sidebar, alternating table rows
+    "surface": "#2c2c2c",       # menus, table headers, tabs
+    "surface_alt": "#292929",   # text inputs, an unrendered page
+    "surface_head": "#303030",  # a spreadsheet's own header row
+    "border": "#3b3b3b",        # panel and menu outline
+    "line": "#3b3b3b",          # gridlines, dividers
     # Text, brightest first.
-    "text_bright": "#f2f2f5",
-    "text": "#e8e8ea",
-    "text_dim": "#dcdcde",
-    "text_soft": "#d0d0d4",
-    "text_faint": "#9a9aa2",
-    "text_head": "#8e8e98",
-    "text_status": "#8e8e96",
-    "text_muted": "#7e7e88",
-    "tree_text": "#c8c8ce",
-    "tab_text": "#b6b6bd",
+    "text_bright": "#f5f5f5",
+    "text": "#ebebeb",
+    "text_dim": "#dedede",
+    "text_soft": "#d4d4d4",
+    "text_faint": "#b5b5b5",
+    "text_head": "#adadad",
+    "text_status": "#adadad",
+    "text_muted": "#a3a3a3",
+    "tree_text": "#d5d5d5",
+    "tab_text": "#bdbdbd",
     # Buttons.
-    "btn": "#38383c",
-    "btn_hover": "#4a4a4d",
-    "close_bg": "#5a5a5f",
+    "btn": "#3b3b3b",
+    "btn_hover": "#505050",
+    "close_bg": "#3b3b3b",
     "close_hover": "#ff5f57",       # the traffic-light red this imitates
     "close_hover_text": "#4b0d0a",
-    "input_border": "#3a3a40",
-    "input_hover": "#35353b",
+    "input_border": "#3b3b3b",
+    "input_hover": "#333333",
     # Selection and accent.
-    "accent": "#4f6a99",
+    "accent": "#606060",
     "accent_text": "#ffffff",
-    "sel_tree": "#3f4f70",
-    "sel_table": "#3a4a63",
-    "tree_hover": "#303036",
-    "tab_sel": "#3c3c44",
+    "sel_tree": "#505050",
+    "sel_table": "#505050",
+    "tree_hover": "#303030",
+    "tab_sel": "#3b3b3b",
     "tab_sel_text": "#ffffff",
     # Furniture.
-    "scroll_handle": "#4a4a51",
-    "slider_groove": "#454548",
-    "slider_handle": "#e8e8ea",
+    "scroll_handle": "#555555",
+    "slider_groove": "#3b3b3b",
+    "slider_handle": "#ebebeb",
     # States the rich views flag: an unusual archive member, a valid file.
     "warn": "#e8a33d",
     "warn_bg": "#3a3021",
@@ -125,7 +105,6 @@ def breeze(palette) -> dict:
     from PySide6.QtGui import QColor, QPalette
 
     role = QPalette.ColorRole
-    group = QPalette.ColorGroup
 
     win = palette.color(role.Window)
     text = palette.color(role.WindowText)
@@ -135,9 +114,12 @@ def breeze(palette) -> dict:
     btn_text = palette.color(role.ButtonText)
     highlight = palette.color(role.Highlight)
     highlight_text = palette.color(role.HighlightedText)
-    mid = palette.color(role.Mid)
-    faint = palette.color(group.Disabled, role.WindowText)
     dark = win.lightness() < 128
+    # Flat desktop schemes can give Window, Mid and AlternateBase the same colour.
+    if abs(alt.lightness() - win.lightness()) < 8:
+        alt = _shift(win, 8, dark)
+    mid = _mix(win, text, 0.16)
+    faint = _mix(win, text, 0.70)
 
     return {
         "bg": _hex(win),
@@ -146,7 +128,7 @@ def breeze(palette) -> dict:
         "surface_alt": _hex(base),
         "surface_head": _hex(_shift(button, 8, dark)),
         "border": _hex(mid),
-        "line": _hex(_mix(win, mid, 0.6)),
+        "line": _hex(mid),
 
         "text_bright": _hex(text),
         "text": _hex(text),

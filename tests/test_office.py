@@ -15,13 +15,17 @@ machine. One test converts for real, and only where LibreOffice exists.
 Documents are assembled in memory, as in test_sheets.
 """
 
+import base64
 import io
+import json
 import os
+from pathlib import Path
 import stat
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,7 +33,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QBuffer, QIODevice  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QGraphicsView, QLabel, QMenu  # noqa: E402
 
 _app = QApplication.instance() or QApplication([sys.argv[0]])
 
@@ -414,6 +418,15 @@ class Routing(unittest.TestCase):
             self.qv.office_suite, self.qv.OFFICE_ENGINE = saved
         return self.chosen[-1]
 
+    @patch("craft.installed", return_value=False)
+    @patch("quickview.os.access", return_value=True)
+    def test_lightweight_fallback(self, access, installed):
+        legacy = ole(["Root Entry", "WordDocument"]).getvalue()
+        self.assertEqual(self.route("a.doc", legacy, suite=False), "show_office")
+        self.assertEqual(self.route("a.ppt", legacy, suite=False), "show_office")
+        self.assertEqual(self.route("a.xls", legacy, suite=False), "show_sheets")
+        self.assertEqual(self.route("a.doc", legacy, engine="builtin"), "show_fallback")
+
     def deck(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
@@ -427,7 +440,9 @@ class Routing(unittest.TestCase):
                 self.assertEqual(self.route("deck.pptx", self.deck(), suite),
                                  "show_office")
 
-    def test_legacy_formats_and_rtf_need_the_suite(self):
+    @patch("craft.installed", return_value=False)
+    @patch("quickview.os.access", return_value=False)
+    def test_legacy_formats_without_craft_or_lightweight_readers(self, access, installed):
         legacy = ole(["Root Entry", "WordDocument"]).getvalue()
         for name, data, view in (("memo.doc", legacy, "show_office"),
                                  ("deck.ppt", legacy, "show_office"),
@@ -440,6 +455,120 @@ class Routing(unittest.TestCase):
                 self.assertEqual(self.route(name, data, suite=False), "show_fallback")
                 self.assertEqual(self.route(name, data, engine="builtin"),
                                  "show_fallback")
+
+
+class OfficePreview(unittest.TestCase):
+    def setUp(self):
+        from tests.test_navigation import Job, q
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "deck.pptx"
+        renderer = patch("craft.renderer", return_value="builtin")
+        renderer.start()
+        self.addCleanup(renderer.stop)
+        jobs = patch.object(q, "SandboxJob", side_effect=Job)
+        self.jobs = jobs.start()
+        self.addCleanup(jobs.stop)
+        self.window = q.QuickView()
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.dismiss)
+
+    def open_deck(self, words="", payload=None, thumbnail=None):
+        with zipfile.ZipFile(self.path, "w") as zf:
+            zf.writestr("ppt/presentation.xml", "<p:presentation/>")
+            zf.writestr("docProps/thumbnail.png", png_bytes() if thumbnail is None else thumbnail)
+            if words:
+                zf.writestr("ppt/slides/slide1.xml", f"<a:t {NS}>{words}</a:t>")
+        self.window.show_file(str(self.path))
+        job = self.window._render_job
+        self.assertIsNotNone(job, "Reopening a deck must read the file again")
+        job.header = {"kind": "doc", "count": 1}
+        if payload is None:
+            with self.path.open("rb") as fh:
+                doc = renderers.office_preview(fh.fileno(), self.path.name, 1024)
+            payload = json.dumps(doc).encode()
+        job.frame(payload)
+        job.done(True, "")
+        return payload
+
+    def current_view(self):
+        return self.window.content.itemAt(0).widget()
+
+    def test_worker_returns_only_pixels_from_embedded_thumbnail(self):
+        from quickview import image_from_raw
+
+        doc = json.loads(self.open_deck(thumbnail=png_bytes() + b"untrusted trailer"))
+        pixels = base64.b64decode(doc["image_b64"])
+        self.assertNotIn(b"untrusted trailer", pixels)
+        img = image_from_raw(pixels, doc)
+        self.assertEqual(img.size().toTuple(), (8, 8))
+        self.assertEqual(img.pixelColor(0, 0), QColor("red"))
+
+    def test_worker_drops_invalid_thumbnail_and_keeps_text(self):
+        doc = json.loads(self.open_deck("Readable", thumbnail=b"garbage"))
+        self.assertFalse(doc.get("image_b64"))
+        self.assertIn("Readable", self.current_view().toPlainText())
+
+    def test_reopening_a_replaced_deck_refreshes_text(self):
+        self.open_deck("Before")
+        self.window.titlebar.mode_btn.click()
+        self.assertIn("Before", self.current_view().toPlainText())
+        self.window.dismiss()
+        self.open_deck("After")
+        self.assertIn("After", self.current_view().toPlainText())
+
+    def test_switching_between_text_and_preview_reuses_the_open_deck(self):
+        self.open_deck("Current")
+        button = self.window.titlebar.mode_btn
+        self.assertFalse(button.isHidden())
+        button.click()
+        self.assertEqual(button.text(), "Preview")
+        button.click()
+        self.assertEqual(button.text(), "Text")
+        button.click()
+        self.assertIn("Current", self.current_view().toPlainText())
+        self.jobs.assert_called_once()
+
+    def test_thumbnail_only_deck_still_displays_after_text_mode(self):
+        self.open_deck("Before")
+        self.window.titlebar.mode_btn.click()
+        self.open_deck()
+        body = self.current_view()
+        self.assertIsNotNone(body.findChild(QGraphicsView))
+        self.assertTrue(self.window.titlebar.mode_btn.isHidden())
+
+    def test_fallback_cannot_switch_back_to_the_previous_deck(self):
+        labels = []
+
+        class Menu(QMenu):
+            def exec(self, *args):
+                labels.extend(action.text() for action in self.actions())
+
+        self.open_deck("Before")
+        self.open_deck(payload=b"{}")
+        with patch("quickview.QMenu", Menu), patch.object(self.window, "_apps_for", return_value=[]):
+            self.window.show_options_menu()
+        self.assertNotIn("Show Text", labels)
+
+    def test_text_survives_an_unreadable_thumbnail(self):
+        for image in ("bm90IHBuZw==", "bad"):
+            with self.subTest(image=image):
+                doc = {"text": "Words", "image_b64": image, "truncated": True}
+                self.open_deck(payload=json.dumps(doc).encode())
+                self.assertEqual(self.current_view().toPlainText(), "Words\n\n[... truncated ...]")
+                self.assertTrue(self.window.titlebar.mode_btn.isHidden())
+
+    def test_unusable_document_reply_shows_file_details(self):
+        for payload in (b"{", b"[]", b"{}", b'{"text":42}',
+                        b'{"image_b64":[]}', b'{"image_b64":"bad"}',
+                        b'{"image_b64":"bm90IHBuZw=="}',
+                        b'{"text":"words","truncated":"no"}'):
+            with self.subTest(payload=payload):
+                self.open_deck(payload=payload)
+                body = self.current_view()
+                self.assertTrue(any(self.path.name in label.text()
+                                    for label in body.findChildren(QLabel)))
 
 
 class WorkbookPayload(unittest.TestCase):

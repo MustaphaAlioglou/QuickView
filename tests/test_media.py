@@ -17,6 +17,9 @@ goes out over the socket when a control is used.
 import os
 import sys
 import unittest
+from unittest.mock import patch
+import json
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -28,12 +31,14 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 _app = QApplication.instance() or QApplication([sys.argv[0]])
 
 import quickview  # noqa: E402
+import renderers
 
 
-class FakePlayer:
+class FakePlayer(quickview.QObject):
     """Stands in for MediaSession, recording what the controls send."""
 
     def __init__(self, window, path, max_w, max_h, handlers):
+        super().__init__(window)
         self.sent = []
         # The controls talk back through these; a test that wants to act
         # like the player reports a position calls one of them.
@@ -50,14 +55,10 @@ class MediaControls(unittest.TestCase):
     def setUp(self):
         self.window = quickview.QuickView()
         self.addCleanup(self.window.deleteLater)
-        real = quickview.MediaSession
-        quickview.MediaSession = FakePlayer
-        try:
+        with patch.object(quickview, "MediaSession", FakePlayer), patch.object(quickview, "SandboxJob"):
             self.window.show_media("/does/not/exist.mp4", video=True)
-        finally:
-            quickview.MediaSession = real
         self.player = self.window.media
-        self.buttons = {b.text(): b for b in self.window.findChildren(QPushButton)}
+        self.buttons = {b.text() or b.accessibleName(): b for b in self.window.findChildren(QPushButton)}
         self.slider = self.window.findChild(quickview.SeekSlider)
 
     def last(self, kind: str):
@@ -167,27 +168,90 @@ class SpeedMenu(MediaControls):
 
 class MuteButton(MediaControls):
     def test_muting_and_unmuting_both_report(self):
-        button = self.buttons["🔊"]
+        button = self.buttons["Mute"]
         button.click()
-        self.assertEqual(button.text(), "🔇")
+        self.assertEqual(button.accessibleName(), "Unmute")
         self.assertIs(self.last("mute")["muted"], True)
         button.click()
-        self.assertEqual(button.text(), "🔊")
+        self.assertEqual(button.accessibleName(), "Mute")
         self.assertIs(self.last("mute")["muted"], False)
 
 
 class ControlRow(MediaControls):
     """The buttons are sized by hand, so the sizes are worth pinning."""
 
-    def test_speed_and_mute_are_the_same_size(self):
-        speed, mute = self.buttons["1×"], self.buttons["🔊"]
-        self.assertEqual(speed.size(), mute.size())
+    def test_icon_buttons_have_no_text_and_follow_playback(self):
+        for name in ("Pause", "Loop", "Mute"):
+            button = self.buttons[name]
+            self.assertFalse(button.icon().pixmap(16).isNull())
+            self.assertEqual(button.text(), "")
+        play = self.buttons["Pause"]
+        play.click()
+        self.assertEqual(play.accessibleName(), "Play")
+        play.click()
+        self.assertEqual(play.accessibleName(), "Pause")
+        self.player.handlers["eof"]()
+        self.assertEqual(play.accessibleName(), "Play")
 
     def test_the_whole_row_shares_one_height(self):
-        # Left to themselves these came out 29, 25 and 20 px tall, because a
-        # pause bar, a text label and an emoji have different metrics.
-        heights = {self.buttons[t].height() for t in ("⏸", "1×", "🔊")}
+        heights = {self.buttons[t].height() for t in ("Pause", "1×", "Loop", "Mute")}
         self.assertEqual(heights, {quickview.MEDIA_BUTTON_H})
+
+
+class MediaDetails(unittest.TestCase):
+    def test_cover_replaces_audio_icon_and_is_not_a_video_stream(self):
+        w = quickview.QuickView()
+        self.addCleanup(w.deleteLater)
+        w.current_path, w.current_kind = "a.mp3", "audio"
+        with patch.object(quickview, "MediaSession", FakePlayer), patch.object(quickview, "SandboxJob") as job:
+            w.show_media(w.current_path, video=False)
+            cover = quickview.QImage(60, 60, quickview.QImage.Format_RGB32)
+            cover.fill(Qt.red)
+            w.media.handlers["frame"](cover)
+            art = w._shell.findChild(QLabel, "albumArt")
+            self.assertEqual(art.pixmap().toImage().pixelColor(0, 0), Qt.red)
+            streams = [dict(type="audio", codec="MP3"),
+                       dict(type="video", codec="Motion JPEG", attached_pic=True, width=600, height=600)]
+            job.call_args.args[3](json.dumps(dict(streams=streams)).encode())
+            labels = [label.text() for label in w._shell.findChildren(QLabel)]
+            self.assertIn("Cover Art", labels)
+            self.assertNotIn("Resolution", labels)
+
+    def test_format_respects_container_brand(self):
+        for brand, name, expected in (("isom", "clip.mp4", "MP4"), ("qt  ", "clip.mp4", "MOV"),
+                                      ("M4A ", "song.m4a", "M4A"), ("", "clip.mp4", "MP4")):
+            fmt = {"format_long_name": "QuickTime / MOV", "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+                   "tags": {"major_brand": brand}}
+            with tempfile.TemporaryFile() as f, patch("subprocess.run") as run, patch("os.path.exists", return_value=True):
+                run.return_value.returncode = 0
+                run.return_value.stdout = json.dumps({"format": fmt}).encode()
+                self.assertEqual(renderers.probe_media(f.fileno(), name)["format"], expected)
+
+    def test_metadata_precedes_stream_details_and_video_has_a_descriptive_label(self):
+        for kind, path, fmt in (("audio", "a.mp3", "MP3"), ("video", "v.mp4", "MP4")):
+            w = quickview.QuickView()
+            self.addCleanup(w.deleteLater)
+            w.current_path, w.current_kind = path, kind
+            with patch.object(quickview, "MediaSession", FakePlayer), patch.object(quickview, "SandboxJob") as job:
+                w.show_media(path, video=kind == "video")
+                stream = dict(type=kind, codec="H.264" if kind == "video" else "MP3", language="und")
+                if kind == "video":
+                    stream.update(width=1920, height=1080, fps=60)
+                info = dict(format=fmt, duration=120, streams=[stream], artist="Artist Name", track="5",
+                            title="Song Name", date="2022", genre="Rock")
+                job.call_args.args[3](json.dumps(info).encode())
+            _app.sendPostedEvents(None, quickview.QEvent.DeferredDelete)
+            labels = [label.text() for label in w._shell.inspector.findChildren(QLabel)]
+            if kind == "video":
+                stats = [label.text() for label in w._shell.bar.findChildren(QLabel)]
+                self.assertIn("1920 × 1080", stats)
+                self.assertIn("60 fps", stats)
+            self.assertIn(fmt, labels)
+            self.assertNotIn("Undetermined", labels)
+            self.assertNotIn("Track 1", labels)
+            self.assertIn(kind.title(), labels)
+            for tag in ("Artist Name", "5", "2022", "Rock"):
+                self.assertLess(labels.index(tag), labels.index("Codec"))
 
 
 if __name__ == "__main__":

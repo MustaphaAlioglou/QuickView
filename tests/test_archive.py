@@ -54,6 +54,21 @@ def a_tar() -> bytes:
 
 
 class Listing(unittest.TestCase):
+    def test_standalone_compression_preserves_inner_name_and_bounds_reads(self):
+        import bz2
+        import gzip
+        import lzma
+        for ext, codec in (("gz", gzip), ("bz2", bz2), ("xz", lzma)):
+            with self.subTest(ext=ext), tempfile.TemporaryFile() as f:
+                f.write(codec.compress(b"hello"))
+                f.flush()
+                fd = f.fileno()
+                listing = renderers.list_archive(fd, "example.txt." + ext)
+                self.assertEqual(listing["entries"][0][0], "example.txt")
+                self.assertEqual(renderers.read_archive_member(fd, "example.txt"), b"hello")
+                with self.assertRaises(RuntimeError):
+                    renderers.read_archive_member(fd, "example.txt", 4)
+
     def test_folders_are_flagged(self):
         for data in (a_zip(), a_tar()):
             fd = archive_fd(data)

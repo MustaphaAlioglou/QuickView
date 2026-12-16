@@ -123,5 +123,20 @@ class Loading(unittest.TestCase):
             os.chmod(self.path, 0o644)
 
 
+
+class Saving(unittest.TestCase):
+    def test_settings_preserve_comments_and_custom_values(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "quickview.conf"
+            path.write_text("# keep\n[preview]\ncode_style = native\n[custom]\nx = yes\n")
+            config.save({"panel_theme": "breeze", "pdf_max_pages": 87}, path)
+            self.assertIn("# keep", path.read_text())
+            self.assertIn("x = yes", path.read_text())
+            self.assertEqual(config.load(path)["panel_theme"], "breeze")
+            self.assertEqual(config.load(path)["pdf_max_pages"], 87)
+            self.assertEqual(config.load(path)["code_style"], "native")
+
+
 if __name__ == "__main__":
     unittest.main()

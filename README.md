@@ -1,8 +1,11 @@
-# QuickView for KDE Plasma 6
+# QuickView for Linux
 
-A macOS **Quick Look**–style file previewer for KDE Plasma. Select a file in
-Dolphin, press **Space**, and a floating dark preview panel appears. Press
-Space again (or Esc) to dismiss it.
+Select a file in Dolphin and press **Space** to preview it. Press **Space**
+again or **Esc** to close. QuickView uses your desktop icons and a dark panel by default.
+
+[Install QuickView](#install), then run `quickview --setup` to choose a
+[file manager and shortcut](#file-managers-and-shortcuts). You can also
+preview a local file directly with `quickview /path/to/file`.
 
 ![A PDF previewed by QuickView](docs/screenshots/pdf.png)
 
@@ -11,22 +14,26 @@ Space again (or Esc) to dismiss it.
   <img src="docs/screenshots/code.png" width="49%" alt="A source file preview">
 </p>
 
-Multi-select works too: select **several files**, trigger QuickView, and
-**← / →** pages through them — the title shows your position (e.g. `2/5`),
-just like Quick Look on a multi-file selection.
+Select two compatible items and press **Space** to compare them. Choose
+**Single** to inspect one file. With a larger selection, **← / →** moves
+between files and the title shows your position.
 
 ## Features
 
 - **Instant.** A resident daemon keeps Qt loaded, so the panel appears in
   ~20 ms instead of the ~1 s a cold start costs. The launcher hands the path
   over in about 4 ms through a compiled client that loads no interpreter.
-- **Every parser runs in a sandbox.** Images, PDFs, animations, audio,
-  video, archives, office documents and the syntax highlighter all decode
-  inside a bubblewrap jail with no network and no filesystem — the file
-  arrives as a file descriptor. HTML is the exception only in that it uses
-  Chromium's own renderer sandbox instead. The daemon holds the window, the
-  socket and the cache, and no decoder at all.
-- **← / →** walks the folder, or pages through a multi-file selection.
+- **Local previews.** QuickView passes selected files to bubblewrap workers
+  with networking disabled. Comparisons receive both items. Git views use
+  a read-only repository mount. Optional local note links and lyrics can
+  also read nearby files. HTML uses Chromium’s renderer sandbox.
+- **Arrow Keys** follow a single selection in Dolphin. With multiple files,
+  **← / →** page through the selection.
+- **Pin Window** (**Ctrl+Shift+P**) keeps the preview open when switching apps.
+- **Zoom** with the slider at the bottom of an image, SVG or animated GIF.
+  Drag the enlarged image to pan and click **Fit** to see it all again.
+  In folders, the slider resizes thumbnails in **Grid** and adjusts text and
+  row sizes in **List** and **Tree**. Click **Reset** to return to 100%.
 - **Find in PDFs and books.** **Ctrl+F** searches the text and highlights
   matches in place; **Enter** / **Shift+Enter** step through them. Phrases
   work, including across line breaks.
@@ -44,20 +51,19 @@ just like Quick Look on a multi-file selection.
   rendered pages and the highlighted source, and its headings in the
   contents sidebar. It uses the page palette too, so
   `book_theme = gruvbox-dark` themes both books and Markdown.
-- **Syntax highlighting** for source files, lexed by Pygments inside the
-  jail and themeable with any Pygments style. Extensionless scripts are
-  recognised by their `#!` line.
-- **Archives are listed, never extracted**, so an archive that expands to
-  terabytes costs nothing to look at.
-- **Office documents are laid out as pages**, like a PDF, rather than shown
-  as a wall of text. With LibreOffice installed, slide decks get a page per
-  slide, and old `.doc`, `.xls`, `.ppt` and `.rtf` files open too.
+- **Syntax highlighting** uses Pygments by default. Optionally install
+  [Shiki](#optional-shiki) for VS Code themes. Both run in the sandbox.
+- **Archive browsing** lists entries first. Preview one member or choose
+  **Extract Selected** to save a copy. **Copy Path** keeps the extracted
+  member in your runtime directory until logout so you can paste its path
+  after leaving the preview.
+- **Office documents** open as pages. WordCraft and DeckCraft can render
+  documents and slides locally. LibreOffice is optional.
 - **Spreadsheets open as a real grid**, one tab per sheet, with the column
   letters and row numbers the file actually uses, figures formatted the way
   the workbook formats them — decimals, thousands separators, currency,
   percentages, dates, negatives in brackets — and numeric columns aligned
-  right. Old `.xls` workbooks get the same grid and tabs when LibreOffice
-  is installed.
+  right. Older workbooks can use GridCraft, LibreOffice or xls2csv.
 - **Media plays inline** with a seek bar, decoded and mixed in the jail.
 - **HTML renders** with JavaScript off and the network blocked, and the
   titlebar flips to source view.
@@ -66,9 +72,8 @@ just like Quick Look on a multi-file selection.
   while you look at the current one.
 - **Anything it cannot preview** still gets a card with its icon, type, size
   and modified date, so Space is never a dead key.
-- **Configurable** through `~/.config/quickview/quickview.conf`, written with
-  its defaults commented in on first run — including a **Breeze theme** that
-  drops the Quick Look look and follows your Plasma colour scheme instead.
+- **QuickView Settings** lets you configure file managers, shortcuts,
+  appearance, preview limits and caches. Open it from the preview’s **…** menu.
 - **Self-contained.** `install.sh` builds a virtualenv and touches no system
   packages. **Enter** opens the file in its real application whenever the
   preview is not enough.
@@ -77,27 +82,175 @@ just like Quick Look on a multi-file selection.
 
 | Type                | How                                        |
 |---------------------|--------------------------------------------|
-| Images (PNG, JPG, WebP, SVG, …) | Scaled to fit in the preview shell; stats bar (dimensions, format, megapixels, colour mode, size) and metadata sidebar with EXIF/camera details |
+| Images (PNG, JPG, WebP, SVG, …) | Scaled preview with dimensions, format, size and camera details. For SVG, switch between **Image** and highlighted XML **Source**. |
 | Photoshop (PSD, PSB) | The flattened composite, scaled to fit — no layer is parsed |
 | Krita / OpenRaster (KRA, ORA) | The flattened composite stored in the file |
+| QOI and Sigma X3F | QOI uses the installed Qt image plugin. X3F can use the camera’s embedded JPEG when the raw decoder cannot read the file. |
+| Sketch, Procreate, DWG, DWF and DWFx | Embedded preview when available. Dimensions describe the preview. For ZIP-based documents without a usable preview, QuickView tries to list the package contents. |
 | Animated GIFs       | Played inline                              |
 | PDFs                | Scrollable multi-page view, Ctrl+F, bookmarks sidebar |
 | Illustrator (AI)    | Rendered as the PDF it is, in the same page view |
 | EPUB books          | Laid out as pages, Ctrl+F, chapter sidebar with page numbers |
 | HTML                | Rendered page (JS off, network blocked) — titlebar button flips to source view |
-| Video / audio       | Plays inline with a seek bar, loop toggle, speed menu and mute; audio shows embedded cover art and track tags; **Tracks** lists every video, audio and subtitle track (codec, language, resolution, channels, flags), chapters, container tags and audio metadata, read by ffprobe in the jail |
+| Video / audio (including MKV, MK3D, MKA and WebM) | **Play** includes seeking, loop, speed and mute. Audio shows embedded artwork when Qt supplies it, with music tags at the top of the sidebar. Video shows resolution, frame rate and format. **Streams** lists video, audio and subtitles with technical details from ffprobe. |
+| SRT, WebVTT, ASS and SSA | **Formatted** shows start time, end time and dialogue for up to 5,000 cues. **Source** shows the original timing and style tags. |
 | Markdown            | Rich HTML view (local images, clickable links, copyable syntax-highlighted code blocks, GitHub alerts, task lists, tables); stats bar (words, reading time, images, encoding, size), contents in the sidebar, **Formatted / Source** switch (or Ctrl+U) |
-| JSON                | Collapsible tree with typed, coloured values; stats (nodes, depth, top-level keys, validity), the selection's `$.path` with copy, counts by type and by level; **Tree / Source**. Invalid JSON opens the source with the error position |
+| JSON, HAR and Xcode string catalogs | Collapsible tree with typed, coloured values; stats (nodes, depth, top-level keys, validity), the selection's `$.path` with copy, counts by type and by level; **Tree / Source**. Invalid JSON opens the source with the error position |
 | CSV / TSV           | Table whose column headers show type, range and a histogram (or the commonest values); delimiter and header row detected; per-column details in the sidebar; **Table / Source** |
-| Text / code         | Line-numbered, syntax-highlighted source (first 1 MiB); stats bar (language, lines, encoding, line endings, size), an outline of classes and functions that jumps to the line, indentation, longest line and comment counts |
-| Archives (zip, rar, 7z, tar…) | Tree or flat list with size, packed size and space saved; a warning for members with an extreme expansion ratio and for encrypted entries; contents breakdown and format details in the sidebar. Double-click or Enter previews a file inside (that one member is read in the jail into a private tmpfs copy) — nothing is extracted next to the archive |
+| Text / code         | Use **Formatted** for syntax highlighting and **Source** for plain text. The preview reads up to 1 MiB and highlights files up to 256 KiB. Click a symbol or configuration section in the sidebar to jump to its line. Empty files display a notice. |
+| Apple bundles and settings | Browse an .app directory and choose **Bundle Info** to inspect its property list. Plists, entitlements and stringsdict files open as trees. Binary source shows up to 4 KiB in hexadecimal. |
+| NumPy (.npy, .npz) | Array shape, type, storage order and up to 32 values for common numeric types. NPZ previews include up to 100 arrays. Object data is never unpickled. |
+| GGUF and Safetensors | GGUF v2/v3 shows counts and up to 64 leading scalar metadata fields, stopping at arrays. Safetensors shows its JSON header up to 16 MiB. **Source** shows up to 4 KiB in hex for models and arrays. |
+| Archives (ZIP, RAR, 7z, TAR, TGZ, TBZ2, TXZ) | Tree or flat list with size, packed size and space saved; a warning for members with an extreme expansion ratio and for encrypted entries; contents breakdown and format details in the sidebar. Double-click or Enter previews a file inside (that one member is read in the jail into a private tmpfs copy) — nothing is extracted next to the archive |
+| Gzip, bzip2 and xz | A compressed TAR opens as a tree. A single compressed file opens as one entry, named after the archive without its compression suffix. |
+| JAR, WAR, APK, AAB and IPA | Browse the ZIP contents and preview individual members with Enter. |
 | Spreadsheets (xlsx, xlsm, ods) | A table per sheet, with tabs along the bottom |
 | Old Excel workbooks (xls) | The same table and tabs, converted by LibreOffice when it is installed; the metadata card otherwise |
 | Office docs (docx, odt)  | Laid out as pages, like a PDF — exactly as LibreOffice lays them out when it is installed |
 | Slide decks (pptx, ppsx, odp) | A page per slide with LibreOffice; without it, the thumbnail the deck embeds, with its text a button away |
 | Legacy office (doc, ppt, rtf) | Laid out as pages by LibreOffice when it is installed; the metadata card otherwise |
 | Folders             | **Grid** with image thumbnails (decoded in the jail from a read-only folder descriptor; symlinks and paths are refused), sortable **List**, or expandable **Tree**; stats (items, folders, total size, kinds, modified), what's inside by size, largest and newest files. Double-click or Enter previews an item without resizing the window, Backspace returns |
-| Everything else     | Icon, type, size and modified date         |
+| SQLite | Browse up to 200 tables in a read-only snapshot of the database file (64 MiB maximum). Each table shows up to 100 rows and 40 columns. Uncheckpointed WAL changes are outside the snapshot. |
+| Docker Compose and Jupyter | Service summaries for Compose YAML. Notebook headings, code and saved text outputs without executing cells or loading embeds. |
+| Git folders | Choose **Repository** for branch, working tree changes and recent commits. Requires Git and a regular .git directory. |
+| RPM, DEB, Flatpak and AppImage | Package details or contents depending on the format. Type 2 AppImages require unsquashfs. |
+| Disk images | Browse supported ISO, DMG, IMG, VHD, VHDX, VDI, VMDK and QCOW2 contents through the installed archive tools. The image stays unmounted. |
+| OBJ and STL | Drag to rotate a model with up to 4,000 triangles. |
+| Fonts and collections | Try custom sample text, choose a face, browse characters, copy the family name or confirm installation. Supported formats depend on Qt. |
+| Palettes, gradients and certificates | GIMP GPL/GGR and JASC PAL colours. X.509 certificate details include issuer and expiry. |
+| Other files | Icon, type, size, modified date, permissions and SHA-256 checksum. **View Dependencies** uses readelf for supported binaries. |
+
+## Optional Renderers
+
+Setup detects optional tools under `/usr/bin`. **Settings → Renderers** lets
+you choose a reader per format and use **Test Renderer** on a local file
+before applying changes. **Settings → Integrations** controls each app’s
+previews, sidebar shortcut, **Open With** entry and exports independently.
+Only apps that handle files appear here.
+QuickView does not install apps or change file associations.
+
+- **WordCraft**, **GridCraft** and **DeckCraft** add formatted pages, slide
+  grids and notes. A workbook can show formulas and chart titles with source
+  ranges. Documents can show an outline and text. Availability depends on
+  what the file contains. Export a PDF, text, CSV or a slide from the sidebar.
+- **PDF** uses Qt by default. Select PdfCraft for page rendering or use its
+  merge, split, rotate, optimise and OCR actions separately. Split saves one
+  PDF containing the chosen pages. OCR can fall back to Tesseract English
+  for up to 20 pages. That fallback creates a searchable image copy.
+- **Creative Projects** uses compatible ArtCraft command-line tools for
+  artwork, design, animation, CAD, material, texture and media projects.
+  Available views include layers, channels, pages, artboards, assets and
+  properties. SoundCraft sessions show details. Linked media outside the
+  selected file is unavailable. FilmCraft can display placeholders and may
+  refuse export. EffectCraft projects with embedded expressions are skipped.
+  Project inputs and individual ArtCraft exports have a 60 MiB limit.
+  Exports use **Save Copy** and require a new filename.
+- **Enhanced Previews** adds a sampled RGB histogram, EXIF, a seekable
+  video storyboard and an audio spectrogram for the first ten minutes.
+  Local readers display mail, calendars and contacts (16 MiB and up to 50
+  entries). Use **Save Attachment** to save an individual attachment.
+  MailCraft can open these files separately.
+
+## Preview Engines
+
+Use **Settings → Engines** or **Preview Support** in setup to choose the
+views below. **Scan Again** checks optional local tools. The installer tries
+to install Python readers in QuickView’s environment. With npm available,
+it also installs the local Shiki, KaTeX and Beautiful Mermaid dependencies.
+
+- **Rich Notes** adds properties, tasks, tags, wikilinks, footnotes, callouts,
+  math, Mermaid, a heading outline and a link graph. Obsidian Canvas files
+  have a spatial preview and **Source**. **Local Links** starts off. Enable
+  it for same-folder backlinks and embeds. Hidden files, subfolders and
+  symlinks are excluded.
+- **Compare Selections** aligns text and JSON changes, compares image pixels,
+  matches PDF pages, and shows audio waveforms or corresponding video frames.
+  Folder comparisons check up to 2,000 entries and 64 MiB of content per side.
+  **Unchecked** means the content comparison could not finish for that file.
+- **Git Projects** adds **Repository** views for changes, recent history,
+  languages by tracked file count, branches, tags, README and dependencies.
+  The README tab shows plain text. Open the Markdown file separately for
+  a formatted preview. Select a changed file for a diff against HEAD, blame
+  and history. Detailed views require a local repository with a real
+  `.git` directory.
+- **Code Structure** shows symbols, imports, tasks and colours where detected.
+  Click a gutter marker to fold a block. Tree-sitter provides folding and
+  symbols for supported languages. Universal Ctags can supply extra symbols.
+- **PDF Details** adds thumbnails, extracted text, fonts, annotations and
+  attachment names to the native PDF view. Signature fields are unverified.
+  **Text** requires Poppler’s `pdftotext`. With `pdftoppm` and Tesseract
+  installed, **OCR → Read Page** recognises English text on one page.
+  Inspection and OCR accept files up to 60 MiB.
+- **Photography** adds channel views and camera details with ExifTool.
+  LightCraft can show its RAW rendering alongside the embedded preview.
+- **Media Analysis** adds artwork selection, synced lyrics from tags or a
+  matching `.lrc`, audio and subtitle selection, text subtitle transcripts,
+  chapter seeking, HDR details and frame stepping. Variable frame rates can
+  make steps approximate. Loudness, bitrate and scene analysis sample up
+  to the first two minutes.
+- **Additional Formats** covers Graphviz, PlantUML, PostScript and EPS,
+  comics, XPS, FictionBook, MOBI, Kindle and DjVu. Ghostscript renders the
+  first page. PlantUML falls back to a simple relationship diagram when
+  possible. DjVu needs ddjvu. Calibre can help with some unencrypted books.
+  Parquet shows a 100-row sample and schema with DuckDB. SQLite includes
+  columns, indexes and foreign keys. FontTools adds glyph and kerning data.
+- **Project Previews** use available thumbnails, metadata or simplified
+  diagrams for Blender, FreeCAD, GIMP, KiCad, draw.io and Kdenlive.
+  MusicXML and MuseScore show a thumbnail or pitches by measure. Audacity
+  AUP shows track regions. AUP3 files up to 128 MiB show levels in stored
+  block order, which can differ from the edited timeline.
+
+## Preview Tools
+
+The sidebar shows up to six actions below the path. **More Actions** holds the
+rest. Drag actions or clear their checkboxes in **Settings → Actions**. The
+**…** menu keeps the complete list even when the sidebar is hidden.
+
+- **Images** — click a palette swatch to copy its hex colour, sample a pixel,
+  switch backgrounds or browse up to 25 nearby images with **Filmstrip**.
+  Select two images together for **Compare Images** and drag the divider.
+  Rotate, flip, resize, convert or strip metadata on a copy. SVG also offers
+  **Export PNG**, **Copy SVG** and conservative **Optimise** for files up to 4 MiB.
+- **Media** — click or drag the audio waveform to seek. The slider stays
+  available until a waveform loads. With the waveform focused, **Page Up**
+  and **Page Down** skip five seconds forward and back. **Home** and **End**
+  jump to either end. Hover over the video timeline for a frame preview.
+  Save artwork, copy or edit tags, convert media, save a frame, copy the
+  timestamp, extract audio or create a 1–15 second GIF.
+  These tools use FFmpeg. Waveform generation has a one-hour audio limit and
+  a ten-second processing budget. Choose a subtitle track in **Streams**.
+- **PDF** — export a page as PNG, copy its document text or save embedded
+  images in a ZIP with the Poppler utilities. **Print** asks before sending
+  the document to the default printer through lp.
+- **Archives and folders** — search listed entries, test an archive with 7z,
+  copy a folder listing, find duplicates by SHA-256 or make a ZIP. The folder
+  tools skip symlinks and include hidden files. ZIP creation accepts up to
+  20,000 entries and 256 MiB of input. **Treemap** groups the scan by top-level
+  entry. Double-click a tile to open it.
+- **Code** — copy formatted text, compare two files side by side or use
+  **Format Code** for Python, JavaScript and SQL. Toggle **Minimap** from
+  the **…** menu and click a position to jump. The installer checks for
+  Ruff, jsbeautifier and sqlparse in the worker environment.
+- **Data** — validate, format, minify or convert JSON and YAML. Filter rows,
+  copy the visible column values or export the full delimited file as JSON.
+  Text transformations accept UTF-8 files up to 4 MiB. YAML aliases are
+  unsupported. File action exports are capped at 60 MiB.
+
+QuickView transformations ask for a new filename and refuse to replace an
+existing file. External applications such as Ark handle their own saves.
+
+## Setup and Preferences
+
+Run `quickview --setup` for the Space demo, detected file managers, shortcut
+checks, appearance preview and optional dependency status. **Test Preview**
+offers local image, document, audio and code samples. **Finish** saves the
+choices shown on **Ready**.
+
+Open **QuickView Settings** to customise the keyboard shortcuts, window
+position, sidebar width, colours and per-view defaults. **Code** includes a
+live highlighting sample. **Performance** shows cache use and controls
+rendering limits and thumbnail quality. **Diagnostics** includes dependency
+checks, recent logs and the sample previews. Changes apply on the next preview.
 
 ## Keys (while the preview is open)
 
@@ -108,13 +261,15 @@ just like Quick Look on a multi-file selection.
 | Enter           | Open the file in its default application — in an archive listing, preview the selected file |
 | Backspace       | Back to the folder or archive a file was opened from |
 | Menu key        | Options menu (also the ⋯ button): Open With, copy, reveal, extract, rendered/source… |
-| Ctrl+U          | Markdown and HTML: rendered ⇄ source      |
-| Ctrl+F          | Find text in a PDF, words or phrases — Enter and Shift+Enter step through matches, Esc closes |
+| Ctrl+U          | Switch between formatted and source views where available |
+| Ctrl+F          | Search PDF, EPUB, source, folders, archives, JSON and tables. Enter and Shift+Enter move between matches. Esc closes search. |
+| F11             | Toggle fullscreen |
+| Ctrl+Shift+P    | Toggle Pin Window |
 | Ctrl+Q          | Quit the background daemon entirely       |
 
 ## Syntax highlighting
 
-Source files are coloured by [Pygments][pyg], which runs **inside the jail**
+By default, [Pygments][pyg] colours source files. It runs **inside the jail**
 with everything else — its lexers are regexes, and a file written to make one
 backtrack should take down a throwaway worker, not the daemon that owns your
 window. What comes back is the text plus a list of colour spans; the daemon
@@ -150,43 +305,46 @@ plain text — nothing breaks.
 
 [pyg]: https://pygments.org/
 
-## Panel theme
+### Optional Shiki
 
-The panel is a Quick Look impression by default: a fixed dark window with a
-round close button top left, drawn the same on every desktop and deliberately
-ignoring your Plasma colour scheme. That is what the project set out to look
-like and it stays the default.
+With system Node.js 20 or newer and npm installed, run this from the QuickView folder.
 
-If you would rather it matched the rest of your desktop:
+~~~bash
+npm ci --prefix shiki --ignore-scripts --no-audit --no-fund
+~~~
 
-```ini
-# ~/.config/quickview/quickview.conf
-[appearance]
-panel_theme = breeze   # or the default, quicklook
-```
+Open **QuickView Settings → Code**, set **Source Highlighting** to **Shiki**
+and select **Apply**. **Shiki Theme → Auto** chooses GitHub Dark or GitHub Light
+to match the panel. Select **Pygments** to switch back.
 
-Breeze takes every colour from the running `QPalette`, which under Plasma is
-your own colour scheme — so it follows a light theme, a dark one and your
-accent colour without being configured further, and it re-reads that palette
-when you change schemes rather than waiting for a restart. It also squares
-the corners off and moves the close button to the right, where a Plasma
-window decoration puts it.
+QuickView shows the text first and adds colours in place. The status bar names
+the engine that supplied them. Pygments still provides outlines, comment counts,
+Markdown code blocks and fallback colours when Shiki cannot highlight a file
+or takes longer than three seconds. The existing 256 KiB highlighting limit applies.
+The Node process runs inside the same single-file sandbox and reads source from
+standard input. It loads only the installed grammars and themes.
+
+Run `.venv/bin/python shiki/benchmark.py` to compare median times to first
+text and final colours using the offscreen Qt preview and real sandbox workers.
+Each file gets one warm-up and twelve measured previews per engine.
+
+## Panel Theme
+
+**Quick Look · Dark** is the default. It uses a dark grey panel, a lighter
+sidebar and a round close button on the left. To use your desktop colours
+and accent, choose **QuickView Settings → Appearance → Follow System**.
+This moves the close button to the right. Existing installations keep their
+saved choice.
+
+Both modes use the desktop icon theme by default. **Appearance** lets you override it. Papirus is optional. If your theme
+lacks an icon for a file type, QuickView uses a generic file or folder icon.
+The configuration name `breeze` means **Follow System** and works with other
+icon themes too.
 
 ![The breeze panel theme on a dark Plasma colour scheme, with a PDF's contents sidebar open](docs/screenshots/breeze.png)
 
-One thing it does not follow is `code_style`: the colours in a highlighted
-source file come from Pygments, in the sandboxed worker, and the default
-`one-dark` is built for a dark background. On a **light** Plasma scheme, set
-a light style to go with it:
-
-```ini
-[preview]
-code_style = solarized-light   # or one of Pygments' other light styles
-```
-
-Both themes fill the same set of tokens (`theme.py`), so there is one
-stylesheet rather than two to keep in step, and a test checks that every
-sheet can be filled by both.
+Books, rendered Markdown and syntax highlighting have separate controls.
+On a light desktop, try **Pygments Style → friendly** for readable code.
 
 ## Preview cache
 
@@ -195,7 +353,7 @@ Image decodes are cached in two tiers (the `quicklookd` model):
 - **Memory** — recently shown pixmaps stay in the daemon; re-showing or
   paging back with ← → skips decoding entirely.
 - **Disk** — `~/.cache/quickview/previews/` (PNG entries, and the grid of
-  an old `.xls` LibreOffice converted; capped at 256 MiB,
+  converted spreadsheets and project previews, capped at 256 MiB,
   pruned oldest-first). Keys embed the file's mtime + size, so a changed
   file re-renders automatically — no stale previews.
 
@@ -301,21 +459,12 @@ now; a cached preview is ~2 ms.
   the same page view PDFs use, so they scroll, cache and stream identically.
   They have no find: a document laid out through `QTextDocument` has no
   text layer, and unlike a book nothing here re-lays it out to search it.
-  Documents and slide decks — docx, odt, pptx, ppsx, odp, and the legacy
-  doc, ppt and rtf — go to **LibreOffice when it is installed**: converted
-  to PDF inside the same jail — a copy of the file in the jail's own tmpfs,
-  a throwaway profile, no network — and rendered by the PDF path. That is the only way to get the document's real fonts,
-  image sizes and positions, text wrap, headers and EMF logos. It costs
-  ~1.3 s on first open (cached after that) against ~15 ms for the fallback,
-  and gives up after 12 s. Only a distro LibreOffice under `/usr` is used;
-  a Flatpak copy cannot run in the jail. Set `office_engine = builtin` to
-  skip it and get the instant, approximate layout below instead. Which
-  format a file is gets decided from its content, not its name: the zip
-  members or ODF `mimetype` of the current formats, the main stream's
-  directory entry in the OLE2 container the legacy binary formats share,
-  and RTF's opening `{\rtf`.
-
-  Without LibreOffice, or when it fails, the document is converted to the
+  Automatic layout tries a compatible ArtCraft renderer, then a system
+  LibreOffice installation when available. The sandbox supplies a temporary
+  copy and no network. A Flatpak LibreOffice cannot run in this sandbox.
+  Legacy files may also use catdoc, catppt or xls2csv to show text and cells.
+  The global **Built In** Office setting skips the external readers.
+  For supported modern documents the built-in fallback converts to the
   HTML subset `QTextDocument` lays out, which needs nothing but Qt and
   Python's standard library: headings (found by style name, so a
   non-English Word works too), bold/italic/underline/strike, run sizes,
@@ -453,16 +602,19 @@ in `crash.log`.
 
 ## Settings
 
-`~/.config/quickview/quickview.conf`, written with the defaults commented in
-the first time the daemon starts. Editing it takes effect on the next
-restart:
+Run `quickview --settings` or open **QuickView Settings** from the application
+menu. Select **Apply** and reopen the preview to see your changes.
+**Diagnostics → Test Preview** opens a sample file using the saved settings.
 
-```bash
-systemctl --user restart quickview.service
-```
+You can also edit `~/.config/quickview/quickview.conf`. To force a reload
+after editing it by hand, run `systemctl --user restart quickview.service`
+on systems with a systemd user service.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
+| `[appearance] panel_theme` | `quicklook` | Use the dark panel or choose `breeze` to follow the desktop palette |
+| `[preview] highlighter` | `pygments` | Choose `pygments` or [`shiki`](#optional-shiki) for source colours |
+| `[preview] shiki_theme` | `auto` | Match the panel or pick a theme under **Appearance** |
 | `[preview] code_style` | `one-dark` | Pygments style for source files |
 | `[preview] book_theme` | `paper` | Page colours for EPUB books and rendered Markdown: `paper`, `sepia`, `dark`, `gruvbox-dark`, `gruvbox-light` |
 | `[preview] text_limit_kb` | `1024` | How much of a text file to read before truncating |
@@ -484,8 +636,7 @@ sizes, frame counts, worker timeouts — and is deliberately not configurable.
 
 ## Requirements
 
-- **KDE Plasma** with Dolphin (Wayland or X11). Nothing else in the desktop
-  is assumed — the Space binding is a Dolphin service menu.
+- A Linux desktop running Wayland or X11. See [file manager support](#file-managers-and-shortcuts).
 - **bubblewrap** (`bwrap`) — mandatory, not optional: every parser runs
   inside the jail it provides. `pacman -S bubblewrap`,
   `apt install bubblewrap`, `dnf install bubblewrap`.
@@ -530,16 +681,76 @@ cd QuickView
 ./install.sh
 ```
 
-`./uninstall.sh` reverses all of it (add `--purge` to drop your settings and
-the virtualenv too); the checkout itself is never touched.
+The installer checks for `bwrap`, prepares the virtualenv, builds the optional
+Rust client and installs the launcher in `~/.local/bin`. It starts the daemon
+using a systemd user service or XDG autostart.
 
-`install.sh` checks for `bwrap`, builds the virtualenv, installs PySide6
-(a few hundred MB on first run), compiles the fast-path client if `rustc` is
-present, registers the Dolphin service menu, puts a `quickview` launcher on
-your `PATH`, and enables the background daemon as a systemd user service.
+## File Managers and Shortcuts
 
-Then bind Space in Dolphin (one-time):
-**Menu → Configure → Configure Keyboard Shortcuts… → search "Quick Look" → Custom → Space**
+1. Open **QuickView Settings** or run `quickview --setup`. The installer
+   opens setup on first use from a graphical terminal.
+2. Check your file managers and choose a shortcut or **Menu Only**.
+   Space replaces Dolphin’s selection mode shortcut. QuickView never grabs
+   Space across the desktop.
+3. Select **Finish**. Reopen the affected file manager, select a local
+   file and try the shortcut or action below.
+
+| File manager | Shortcut | Menu action |
+| --- | --- | --- |
+| Dolphin | Space or Ctrl+Shift+Space | Quick Look |
+| Nautilus (GNOME Files) | Native Space preview¹ | Scripts → Quick Look |
+| Nemo | Native Space preview¹ | Quick Look |
+| Thunar | Space or Ctrl+Shift+Space via a custom action | Quick Look |
+| PCManFM and PCManFM-Qt | Menu only | Quick Look, shared by both where custom actions are enabled |
+| Caja | Menu only | Scripts → Quick Look |
+| COSMIC Files | Keeps its own Space behaviour | Open With → QuickView for common file types |
+| Pantheon Files | Menu only | Quick Look via Contractor |
+
+¹ Choose **Space** and keep the daemon running. Native requests need QtDBus
+and pass a single local file. If Sushi or Nemo Preview owns the preview
+service, use the menu action. Availability depends on your file manager
+version and the extensions installed.
+
+**Follow Dolphin** in **Setup → Shortcuts** or **Settings → General** tracks a single selected item
+in the same local folder. Press **↑ / ↓** to move a row in Icons view or one
+item in Details and Compact. QuickView asks the matched Dolphin window to
+scroll the selection into view. On versions without that window interface,
+selection still works but the view may stay in place. Selecting another file in that Dolphin window
+also updates the preview. On Plasma Wayland a temporary KWin script keeps
+the preview above Dolphin without taking back keyboard focus.
+
+Following requires PyGObject and AT-SPI. If desktop accessibility is off,
+check **Enable Desktop Accessibility**, then select **Finish** or **Apply**.
+This desktop setting also lets other local accessibility clients inspect
+application windows. Turning off **Follow Dolphin** leaves accessibility
+unchanged. Without accessibility or a matching Dolphin view, use the arrows
+to browse inside QuickView. Multiple selections keep their original order.
+
+**Close When Inactive** is on the same page. By default the
+preview closes when you switch away from both QuickView and the linked
+Dolphin window. Use **Pin Window** to keep it open.
+
+**If Space stops working in Dolphin**, open the selected file’s context
+menu with the Menu key or a right-click, press Esc, then try Space again.
+This can restore the shortcut after a service menu change. You can also
+choose **Quick Look** directly from the menu.
+
+On affected versions before 26.12, a KDE settings refresh
+can drop a shortcut from memory even when it is still saved. A new Dolphin
+window can reload it. KDE fixed [shortcut retention](https://github.com/KDE/dolphin/commit/d90c6f4628218f59dba6df36ca82b65fa14f3b2d)
+and [action refresh](https://github.com/KDE/dolphin/commit/ec0786daa67d08bb32c308cc2e4ddb5bcf66989d).
+In **Settings → Shortcuts**, choose **Repair** to check the saved key
+and see how many open Dolphin windows have registered **Quick Look**.
+Dolphin does not report the active key. Choose the affected window if
+several are listed, then **Dolphin Shortcuts** to check or reassign
+**Quick Look**. If the action is missing, choose **Apply** to restore the
+files and open a new Dolphin window.
+
+To undo setup, uncheck the integration and select **Apply**. QuickView
+records the original files in `~/.config/quickview/integrations.json`.
+Keep that file until you undo setup. Run `./uninstall.sh` to restore the
+managed settings and remove QuickView. Add `--purge` to delete the settings
+and virtualenv too.
 
 ## How it works
 
@@ -554,7 +765,13 @@ Then bind Space in Dolphin (one-time):
   was available at install time. Correct, just ~15 ms slower per preview
 - `ipc.py` — the client↔daemon wire format, and the single implementation
   of path normalization
-- `config.py` — the handful of user settings, and their defaults
+- `settings.py` — setup and settings windows
+- `file_tools.py` and `action_worker.py` — sidebar actions and sandboxed file transformations
+- `image_tools.py`, `media_tools.py` and `preview_tools.py` — image, media and navigation tools
+- `extra_formats.py` and `extra_widgets.py` — specialist readers and their preview widgets
+- `integrations.py` — per-user actions, shortcuts and undo
+- `preview_bus.py` — native preview requests from GNOME Files and Nemo
+- `config.py` — user settings and defaults
 - `theme.py` — the panel palettes: the fixed Quick Look one, and the breeze
   one derived from the running Plasma colour scheme. Both fill the same
   tokens, so `quickview.py` carries one stylesheet rather than two
@@ -593,9 +810,10 @@ keeping Qt loaded is what makes previews open in ~20 ms instead of ~1 s.
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-252 checks, about ten seconds, no display needed — the Qt ones run offscreen.
-Any way of starting them works: `discover` with or without `-s`/`-t`, from
-the repo root or from inside `tests/`, or a single file run directly.
+The Qt tests run offscreen. CI installs PySide6, Pygments, Pillow, Markdown,
+PyYAML and pypdf. Sandbox tests need bubblewrap and a Python interpreter
+under `/usr` or in the checkout. Run discovery from the repository root
+or inside `tests/`, or run a single test file directly.
 
 They cover the client↔daemon wire format, the settings parser, the raw-frame
 guard that stops a malformed worker header reading past a buffer, cache
@@ -617,10 +835,8 @@ nested bookmarks, two of them on one page, will do:
 QUICKVIEW_TEST_PDF=~/any/bookmarked.pdf .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-Only the LibreOffice cases skip, and only where LibreOffice — or, for
-the decks and the legacy workbook, its Impress or Calc — is not
-installed. What the suite cannot check is whether the panel looks right —
-that stays a matter of opening a file and looking at it.
+Tests that need optional tools such as LibreOffice or Shiki skip when
+those tools are unavailable. Check the panel’s appearance by opening a file.
 
 ## Contributing
 

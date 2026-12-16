@@ -44,6 +44,46 @@ class JsonTree(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_apple_metadata(self):
+        import plistlib
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            for ext in ("entitlements", "stringsdict", "plist"):
+                data = plistlib.dumps({"DisplayName": "Demo"}, fmt=fmt)
+                doc = self.tree(data, name="Info." + ext)
+                self.assertIn("Demo", str(doc["tree"]))
+
+    def test_model_headers_and_array_samples(self):
+        import io
+        import struct
+        import zipfile
+        header = b"{'descr':'<i4','fortran_order':False,'shape':(2,)}\n"
+        npy = b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header + struct.pack("<ii", 42, 11)
+        npz = io.BytesIO()
+        with zipfile.ZipFile(npz, "w") as archive:
+            archive.writestr("scores.npy", npy)
+        safe = b'{"weight":{"shape":[2],"dtype":"F32","data_offsets":[0,8]}}'
+        for ext, data, expected in (
+            ("npy", npy, "42"),
+            ("npz", npz.getvalue(), "scores.npy"),
+            ("safetensors", struct.pack("<Q", len(safe)) + safe + bytes(8), "weight"),
+            ("gguf", struct.pack("<4sIQQ", b"GGUF", 3, 77, 0), "77"),
+        ):
+            with self.subTest(ext=ext):
+                doc = self.tree(data, name="model." + ext)
+                self.assertIn(expected, str(doc["tree"]))
+                self.assertEqual(doc["format"], ext.upper())
+
+    def test_gguf_metadata_stops_before_token_arrays(self):
+        import struct
+        data = (struct.pack("<4sIQQ", b"GGUF", 3, 77, 2) +
+                struct.pack("<Q12sIQ4s", 12, b"general.name", 8, 4, b"Demo") +
+                struct.pack("<Q6sI", 6, b"tokens", 9))
+        self.assertIn("Demo", str(self.tree(data, name="test.gguf")["tree"]))
+
+    def test_binary_previews_reject_bogus_header_sizes(self):
+        with self.assertRaises(ValueError):
+            self.tree(b"\xff" * 8, name="bad.safetensors")
+
     def test_counts_cover_the_whole_document(self):
         doc = self.tree(b'{"a": 1, "b": [true, null, "x"], "c": {"d": 1.5}}')
         self.assertTrue(doc["valid"])
