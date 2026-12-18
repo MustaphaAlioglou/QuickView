@@ -41,7 +41,7 @@ def _kind(name, mime):
         return "Font"
     if ext in (".crt", ".cer", ".der", ".pem"):
         return "Certificate"
-    if ext in (".obj", ".stl"):
+    if ext in (".obj", ".stl", ".3mf", ".glb", ".gltf", ".fbx"):
         return "3D Model"
     return PACKAGES.get(ext)
 
@@ -455,9 +455,50 @@ def _package(fd, ext):
     }
 
 
-def _model(data, ext):
+def _import_model(data, ext):
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / ("input" + ext)
+        source.write_bytes(data)
+        subprocess.run(
+            ["/usr/bin/assimp", "export", source, "scene.obj", "-fobj", "-ptv", "-tri"],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            check=True,
+        )
+        materials = {}
+        palette = root / "scene.mtl"
+        if palette.exists():
+            with palette.open("rb") as file:
+                material = b""
+                for line in _read(file.fileno(), 2 * MIB).splitlines():
+                    if line.startswith(b"newmtl "):
+                        material = line[7:].strip()
+                    elif line.startswith(b"Kd "):
+                        rgb = [
+                            max(0, min(255, round(float(v) * 255)))
+                            for v in line.split()[1:4]
+                        ]
+                        if len(rgb) == 3:
+                            # Assimp may append a white fallback under the same name.
+                            materials.setdefault(material, "#%02x%02x%02x" % tuple(rgb))
+        with (root / "scene.obj").open("rb") as file:
+            return _model(_read(file.fileno(), 32 * MIB), ".obj", materials)
+
+
+def _model(data, ext, materials=None):
     import struct
 
+    if ext not in (".obj", ".stl"):
+        return _import_model(data, ext)
+    colours = []
+    colour = None
     triangles = []
     vertices = []
     limit = 4000
@@ -479,7 +520,9 @@ def _model(data, ext):
             row = raw.partition(b"#")[0].split()
             if not row:
                 continue
-            if row[0] in (b"v", b"vertex"):
+            if row[0] == b"usemtl" and materials:
+                colour = materials.get(raw[7:].strip())
+            elif row[0] in (b"v", b"vertex"):
                 x, y, z = map(float, row[1:4])
                 vertices.append((x, y, z))
                 if ext == ".stl" and len(vertices) == 3:
@@ -492,6 +535,7 @@ def _model(data, ext):
                 polygon = [vertices[n - 1 if n > 0 else n] for n in indices]
                 for i in range(2, min(len(polygon), 2 + limit - len(triangles))):
                     triangles.append([polygon[0], polygon[i - 1], polygon[i]])
+                    colours.append(colour)
             if len(triangles) >= limit:
                 break
     if not triangles:
@@ -510,7 +554,8 @@ def _model(data, ext):
             ]
             for face in triangles
         ],
-        "stats": [["Triangles", len(triangles)]],
+        "colours": colours,
+        "stats": [["Triangles", len(triangles)], ["Materials", len(materials or {})]],
         "notice": "First 4,000 triangles." if len(triangles) == limit else "",
     }
 
@@ -529,7 +574,58 @@ def _font(data, job):
     if not families:
         raise ValueError("Unable to read this font.")
     family = job.get("family") if job.get("family") in families else families[0]
+    axes = {}
+    info = readers.font_info(data, axes)
+    if os.access("/usr/bin/fc-query", os.X_OK):
+        import subprocess
+        import tempfile
+
+        try:
+            with tempfile.NamedTemporaryFile() as file:
+                file.write(data)
+                file.flush()
+                langs = subprocess.check_output(
+                    [
+                        "/usr/bin/fc-query",
+                        "--index",
+                        "0",
+                        "--format",
+                        "%{lang}",
+                        file.name,
+                    ],
+                    timeout=3,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            if langs:
+                info.append(["Languages", ", ".join(langs.split("|"))[:2000]])
+        except (OSError, subprocess.SubprocessError):
+            pass
     font = QFont(family)
+    if axes and job.get("axes"):
+        import io
+        from fontTools.ttLib import TTFont
+        from fontTools.varLib.instancer import instantiateVariableFont
+
+        values = {
+            tag: max(low, min(high, job["axes"].get(tag, default)))
+            for tag, (low, default, high) in axes.items()
+        }
+        # Some Qt backends silently ignore variable axes. Give the rendered
+        # instance its own family so a system copy cannot override it.
+        with TTFont(io.BytesIO(data), fontNumber=0) as face:
+            instantiateVariableFont(face, values, inplace=True)
+            for record in face["name"].names:
+                if record.nameID in (1, 4, 6, 16):
+                    record.string = "QuickViewSpecimen".encode(record.getEncoding())
+            face.flavor = None
+            buf = io.BytesIO()
+            face.save(buf)
+        QFontDatabase.removeApplicationFont(key)
+        key = QFontDatabase.addApplicationFontFromData(buf.getvalue())
+        if key < 0:
+            raise ValueError("Cannot render this font variation")
+        font = QFont(QFontDatabase.applicationFontFamilies(key)[0])
     font.setStyleStrategy(QFont.NoFontMerging)
     sample = (
         job.get("sample", "")[:160] or "The quick brown fox jumps over the lazy dog"
@@ -579,7 +675,8 @@ def _font(data, job):
         painter.end()
         QFontDatabase.removeApplicationFont(key)
     return {
-        "font_info": readers.font_info(data),
+        "font_info": info,
+        "axes": axes,
         "family": family,
         "families": families,
         "digest": sha256(data).hexdigest(),

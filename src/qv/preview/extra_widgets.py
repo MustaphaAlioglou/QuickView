@@ -17,6 +17,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDoubleSpinBox,
+    QHeaderView,
+    QSlider,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -64,10 +67,13 @@ def notebook(cells):
 
 
 class Mesh(QWidget):
-    def __init__(self, triangles, colour):
+    def __init__(self, triangles, colour, colours=()):
         super().__init__()
         self.triangles = triangles
         self.colour = QColor(colour)
+        self.materials = [QColor(c) if c else self.colour for c in colours]
+        self.lit = True
+        self.use_materials = True
         self.setCursor(Qt.OpenHandCursor)
         self.reset()
 
@@ -104,14 +110,21 @@ class Mesh(QWidget):
             x, z = cy * x + sy * z, cy * z - sy * x
             return x, cp * y - sp * z, cp * z + sp * y
 
-        faces = [[rotate(*p) for p in face] for face in self.triangles]
-        faces.sort(key=lambda face: sum(p[2] for p in face))
+        faces = [
+            ([rotate(*p) for p in face], i) for i, face in enumerate(self.triangles)
+        ]
+        faces.sort(key=lambda face: sum(p[2] for p in face[0]))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.translate(self.width() / 2, self.height() / 2)
         scale = min(self.width(), self.height()) * 0.37 * self.zoom
         painter.scale(scale, -scale)
-        for face in faces:
+        for face, index in faces:
+            colour = (
+                self.materials[index]
+                if self.use_materials and index < len(self.materials)
+                else self.colour
+            )
             (x, y, z), b, c = face
             u, v, w = b[0] - x, b[1] - y, b[2] - z
             a, b, c = c[0] - x, c[1] - y, c[2] - z
@@ -119,8 +132,10 @@ class Mesh(QWidget):
             light = abs(-0.3 * nx + 0.4 * ny + 0.86 * nz) / (
                 math.hypot(nx, ny, nz) or 1
             )
-            painter.setBrush(self.colour.lighter(round(50 + light * 75)))
-            painter.setPen(self.colour.darker(170))
+            painter.setBrush(
+                colour.lighter(round(50 + light * 75)) if self.lit else colour
+            )
+            painter.setPen(colour.darker(170))
             pen = painter.pen()
             pen.setCosmetic(True)
             painter.setPen(pen)
@@ -179,6 +194,35 @@ def _font(window, shell, doc, options, reload):
         families.setCurrentText(doc["family"])
         families.currentTextChanged.connect(lambda name: reload(family=name, start=0))
         shell.bar.add_control(families)
+    if axes := doc.get("axes"):
+        choices = QComboBox()
+        choices.setAccessibleName("Variable Axis")
+        choices.addItems(list(axes))
+        value = QDoubleSpinBox()
+        value.setKeyboardTracking(False)
+        settings = options.get("axes", {})
+
+        def select(tag):
+            low, default, high = axes[tag]
+            value.setAccessibleName(tag)
+            value.setRange(low, high)
+            value.setSingleStep((high - low) / 100)
+            value.setValue(settings.get(tag, default))
+
+        choices.currentTextChanged.connect(select)
+        choices.setCurrentText(options.get("axis", choices.currentText()))
+        select(choices.currentText())
+
+        def apply():
+            tag = choices.currentText()
+            reload(
+                axes={**settings, tag: value.value()}, axis=tag, sample=sample.text()
+            )
+
+        button = QPushButton("Apply")
+        button.clicked.connect(apply)
+        for control in (choices, value, button):
+            shell.bar.add_control(control)
     if doc["characters"]:
         for label, delta in (("Previous", -256), ("Next", 256)):
             target = options.get("start", 0) + delta
@@ -202,7 +246,20 @@ def body(window, shell, doc, options, reload):
     if kind == "Notebook":
         return notebook(doc["cells"])
     if kind == "3D Model":
-        mesh = Mesh(doc["triangles"], window.theme["accent"])
+        mesh = Mesh(doc["triangles"], window.theme["accent"], doc.get("colours", []))
+        for label, attr in (("Lighting", "lit"), ("Materials", "use_materials")):
+            if attr == "use_materials" and not any(doc.get("colours", [])):
+                continue
+            toggle = QPushButton(label)
+            toggle.setCheckable(True)
+            toggle.setChecked(True)
+
+            def change(checked, key=attr):
+                setattr(mesh, key, checked)
+                mesh.update()
+
+            toggle.toggled.connect(change)
+            shell.bar.add_control(toggle)
         button = QPushButton("Reset")
         button.clicked.connect(mesh.reset)
         shell.bar.add_control(button)
@@ -231,17 +288,27 @@ def body(window, shell, doc, options, reload):
         for c, text in enumerate(row):
             item = QTableWidgetItem(str(text))
             item.setToolTip(str(text).replace("<", "&lt;"))
+            if kind == "Patch" and row[1] != row[3] and row[c // 2 * 2]:
+                item.setBackground(QColor("#553338" if c < 2 else "#234c3a"))
+                item.setForeground(QColor("white"))
             table.setItem(r, c, item)
     header = table.horizontalHeader()
     header.setMaximumSectionSize(320)
     table.resizeColumnsToContents()
     header.setMaximumSectionSize(10000)
     header.setStretchLastSection(True)
-    header.setMinimumSectionSize(90)
+    if kind == "Patch":
+        header.setMinimumSectionSize(32)
+        header.setStretchLastSection(False)
+        for col in (0, 2):
+            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+            header.setSectionResizeMode(col + 1, QHeaderView.Stretch)
+    else:
+        header.setMinimumSectionSize(90)
     if kind != "SQLite":
         table.resizeRowsToContents()
     header.setSortIndicator(-1, Qt.AscendingOrder)
-    table.setSortingEnabled(True)
+    table.setSortingEnabled(kind != "Patch")
     return table
 
 
@@ -250,6 +317,17 @@ def document_view(window, shell, doc, options, reload):
     from qv.preview import views
 
     tabs = QTabWidget()
+    if doc.get("html"):
+
+        class OfflineText(QTextBrowser):
+            def loadResource(self, kind, url):
+                return None
+
+        view = OfflineText()
+        view.setOpenLinks(False)
+        view.document().setDocumentMargin(24)
+        view.setHtml(doc["html"])
+        tabs.addTab(view, "Preview")
     if doc.get("image_b64"):
         from qv.artcraft.ui import _preview_pixmap
 
@@ -258,7 +336,9 @@ def document_view(window, shell, doc, options, reload):
         image.fitted.connect(
             window._zoom_bar(shell.status, (1, 800), 100, image.zoom, image.fit)
         )
-        tabs.addTab(image, "Preview")
+        from qv.preview.visuals import tracked
+
+        tabs.addTab(tracked(image, doc.get("profile")), "Preview")
         tabs.currentChanged.connect(lambda i: shell.status.setVisible(i == 0))
     if doc.get("pages", 0) > 1:
         number = QSpinBox()
@@ -272,7 +352,11 @@ def document_view(window, shell, doc, options, reload):
     if "rows" in doc:
         tabs.addTab(
             body(window, shell, doc, options, reload),
-            "Data" if "schema" in doc else "Details",
+            "Changes"
+            if doc["kind"] == "Patch"
+            else "Data"
+            if "schema" in doc
+            else "Details",
         )
     if doc.get("schema"):
         schema = {
@@ -285,5 +369,5 @@ def document_view(window, shell, doc, options, reload):
         source = QPlainTextEdit()
         source.setReadOnly(True)
         source.setPlainText(doc["source"][:240000])
-        tabs.addTab(source, doc.get("source_title", "Source"))
+        shell.source_tab = tabs.addTab(source, doc.get("source_title", "Source"))
     return tabs

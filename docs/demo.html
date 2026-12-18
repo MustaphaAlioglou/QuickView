@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quick View demo</title>
+<title>Quick View for Linux</title>
+<meta name="theme-color" content="#171717">
+<meta name="description" content="Try Quick View for Linux. Explore 24 Linux file previews, from GPS tracks and 3D models to patches and network waterfalls.">
+<link rel="icon" href="../resources/icons/quickview.png">
 <style>
 :root { color-scheme:dark; --amber:#feb802; --line:#414141; --soft:#bfbfbf; background:#171717; color:#fafafa; font:15px/1.5 system-ui,sans-serif }
 * { box-sizing:border-box }
@@ -31,7 +34,7 @@ figure { margin:0; min-width:0 }
 .pane { position:relative; isolation:isolate; border-radius:12px; box-shadow:0 0 0 1px var(--line),0 14px 28px #0003; overflow:hidden; background:#202020 }
 .pane img { display:block; width:100%; pointer-events:none; user-select:none }
 .pane img+img { position:absolute; inset:0; clip-path:inset(0 calc(100% - var(--split)) 0 0) }
-input { appearance:none; position:absolute; inset:0; margin:0; width:100%; height:100%; background:transparent; cursor:ew-resize; touch-action:pan-y }
+input[type=range] { appearance:none; position:absolute; inset:0; margin:0; width:100%; height:100%; background:transparent; cursor:ew-resize; touch-action:pan-y }
 input:focus-visible { outline-offset:-3px }
 input::-webkit-slider-thumb { appearance:none; width:2px; height:44px; background:transparent }
 input::-moz-range-thumb { width:2px; height:44px; background:transparent; border:0 }
@@ -42,24 +45,66 @@ figcaption { margin-top:16px; color:var(--soft); font-size:14px }
 #closed { text-align:center; padding:18% 0; border:1px dashed var(--line); border-radius:12px }
 #closed img { width:88px; display:block; margin:0 auto 16px }
 [hidden] { display:none!important }
-@media(max-width:680px){
+@media(max-width:760px){
   .desk { grid-template-columns:minmax(0,1fr); gap:18px }
   header { margin-bottom:16px } header img { width:42px } p { font-size:13px }
   nav { display:flex; overflow-x:auto; gap:5px; padding:5px; scroll-padding:5px }
   nav button { width:auto; flex:none; font-size:14px; padding:7px }
   .controls { padding:9px 5px 3px; margin-top:4px } #space { width:110px } h2 { margin-bottom:4px }
 }
+
+:root { background:#171717 }
+body { background:radial-gradient(ellipse at 84% 0%,#30291a,transparent 46%) }
+main { max-width:1240px; padding-top:20px }
+header,footer,.intro { display:flex; align-items:center; justify-content:space-between; gap:16px }
+header { border-bottom:1px solid #ffffff20; padding-bottom:16px; margin:0 }
+.brand { display:flex; align-items:center; gap:10px; font-size:20px; font-weight:750; letter-spacing:-.04em }
+.brand img { width:42px }
+a { color:#eee; text-underline-offset:4px }
+a:hover { color:var(--amber) }
+header a { text-decoration:none; font-size:14px; font-weight:600 }
+.intro { margin:clamp(24px,4vw,54px) 0; flex-wrap:wrap }
+h1 { font-size:clamp(42px,6vw,76px); letter-spacing:-.065em }
+.intro p { margin-top:12px; max-width:54ch; font-size:clamp(15px,1.6vw,18px) }
+.install { display:inline-block; background:var(--amber); color:#171717; font-weight:700; padding:12px 20px; border-radius:10px; text-decoration:none }
+.install:hover { background:#ffd365; color:#171717 }
+.desk { border:1px solid var(--line); border-radius:22px; padding:clamp(12px,2vw,24px); background:#202020; box-shadow:0 18px 48px #0003; grid-template-columns:clamp(224px,25%,280px) minmax(0,1fr) }
+aside { background:#292929 }
+.labels { padding:0 3px }
+footer { color:var(--soft); font-size:14px; margin-top:22px; flex-wrap:wrap }
+@media(max-width:760px){.desk{grid-template-columns:minmax(0,1fr)} .intro{gap:20px} header a{font-size:13px} }
+aside { min-width:0 }
+nav { max-height:clamp(270px,43vh,440px); overflow:auto; padding:5px; scrollbar-color:#997931 #292929 }
+nav button { font-size:14px; padding:8px; overflow-wrap:anywhere }
+#filter { width:100%; border:1px solid #555; border-radius:8px; background:#191919; padding:9px; font:inherit; margin-bottom:8px }
+#count { float:right; color:var(--amber) }
+#types { font-size:12px; color:var(--amber); margin-top:8px; letter-spacing:.05em }
+.intro { margin:clamp(18px,2vw,32px) 0 }
+@media(max-width:760px){
+  .intro { gap:12px }
+  .intro p { font-size:14px; margin-top:6px }
+  .install { font-size:14px; padding:8px 14px }
+  nav button { white-space:nowrap }
+  #filter { font-size:16px }
+}
 </style>
 </head>
 <body>
 <main>
   <header>
-    <img src="../resources/icons/quickview.png" alt="">
-    <div><h1>Quick View<span>.</span></h1><p>Choose a file. Drag the amber divider to compare two views.</p></div>
+    <div class="brand"><img src="../resources/icons/quickview.png" alt="">Quick View</div>
+    <a href="https://github.com/deathrashed/QuickView">GitHub ↗</a>
   </header>
+  <section class="intro">
+    <div><h1>Press <span>Space.</span></h1>
+    <p>Choose a file and drag the divider to compare real Quick View screenshots. In your Linux file manager, press Space to preview your own files.</p></div>
+    <a class="install" href="https://github.com/deathrashed/QuickView#install">Install on Linux ↗</a>
+  </section>
   <div class="desk">
     <aside>
-      <h2>Sample files</h2>
+      <h2>Sample Files <span id="count" aria-live="polite"></span></h2>
+      <input type="search" id="filter" placeholder="Find a file or format" aria-label="Find a file or format">
+      <p id="empty" hidden>No matches. Clear the search to see all files.</p>
       <nav aria-label="Sample files"></nav>
       <div class="controls"><span>↑ ↓ Browse files</span><button id="space" aria-controls="preview" aria-expanded="true" aria-keyshortcuts="Space">Space</button></div>
     </aside>
@@ -70,53 +115,134 @@ figcaption { margin-top:16px; color:var(--soft); font-size:14px }
         <input type="range" min="0" max="100" value="36" aria-label="Compare views">
         <span class="grip" aria-hidden="true"></span>
       </div>
-      <figcaption aria-live="polite"></figcaption>
+      <figcaption aria-live="polite"></figcaption><p id="types"></p>
     </figure>
     <div id="closed" hidden><img src="../resources/icons/quickview.png" alt=""><strong></strong><p>Press Space to preview this file.</p></div>
   </div>
+  <footer><span>24 samples · 19 comparisons</span><a href="https://github.com/deathrashed/QuickView#features">Browse All Formats ↗</a></footer>
 </main>
 <!-- Each pair comes from the same file and window size. The range owns dragging and keyboard input. -->
 <div id="samples" hidden>
+  <div data-key="ridge" data-name="Ridge.gpx" data-types="GPX KML KMZ TCX" data-note="Follow the elevation profile along the trail. The marker links distance and altitude to a point on the route.">
+    <img src="../resources/icons/peek/folders.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-ridge.png" alt="Route">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-ridge-alt.png" alt="Details">
+  </div>
+  <div data-key="orbit" data-name="Orbit.glb" data-types="GLB glTF FBX 3MF OBJ STL" data-note="Compare the same mesh with and without lighting. In Quick View, drag to rotate it and inspect the material colours.">
+    <img src="../resources/icons/peek/images.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-orbit.png" alt="Lighting On">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-orbit-alt.png" alt="Lighting Off">
+  </div>
+  <div data-key="loading" data-name="Loading.har" data-types="HAR" data-note="See which requests overlap and which take longest. The waterfall hides query strings. Tree and Source may contain private data.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-loading.png" alt="Waterfall">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-loading-alt.png" alt="Tree">
+  </div>
+  <div data-key="patch" data-name="Trail.patch" data-types="PATCH DIFF" data-note="Match removed lines on the left to their replacements on the right, with line numbers for both versions.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-patch.png" alt="Changes">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-patch-alt.png" alt="Source">
+  </div>
+  <div data-key="font" data-name="Cantarell.otf" data-types="OTF TTF TTC OTC WOFF WOFF2" data-note="Compare two weights of Cantarell. In the app, adjust a variable axis and choose Apply to update the specimen.">
+    <img src="../resources/icons/peek/documents.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-font.png" alt="Weight 740">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-font-alt.png" alt="Weight 200">
+  </div>
+  <div data-key="walk" data-name="Walk.srt" data-types="SRT VTT ASS SSA" data-note="Read the dialogue without timing tags. Drag the timeline in Quick View to jump to the corresponding cue.">
+    <img src="../resources/icons/peek/media.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-walk.png" alt="Formatted">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-walk-alt.png" alt="Source">
+  </div>
+  <div data-key="folder" data-name="Fieldwork" data-types="Folder" data-note="Spot the largest files by area and see which extensions use the most space. Double-click a tile in the app to open it.">
+    <img src="../resources/icons/peek/folders.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-folder.png" alt="Treemap">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-folder-alt.png" alt="List">
+  </div>
+  <div data-key="loop" data-name="Loop.geojson" data-types="GeoJSON" data-note="Trace a line through named points offline, then inspect its geometry and properties in the tree.">
+    <img src="../resources/icons/peek/folders.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-loop.png" alt="Map">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-loop-alt.png" alt="Tree">
+  </div>
+  <div data-key="atlas" data-name="Atlas.sketch" data-types="Sketch Procreate DWF DWFx" data-note="Compare the embedded artwork with page and layer counts. Package Details can also show Procreate layer records and DWF sheets.">
+    <img src="../resources/icons/peek/images.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-atlas.png" alt="Preview">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-atlas-alt.png" alt="Details">
+  </div>
+  <div data-key="zip" data-name="Survey.zip" data-types="ZIP RAR 7Z TAR TGZ TBZ TBZ2 TXZ" data-note="Check the expansion warning and the largest entries before extracting the archive.">
+    <img src="../resources/icons/peek/folders.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-zip.png" alt="Tree">
+  </div>
+  <div data-key="theme" data-name="Theme.json5" data-types="JSON5 JSONC" data-note="Inspect typed values in a configuration file with comments and trailing commas. JSON5 also allows unquoted keys.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-theme.png" alt="Tree">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-theme-alt.png" alt="Source">
+  </div>
+  <div data-key="readings" data-name="Readings.jsonl" data-types="JSONL NDJSON" data-note="Expand individual sensor readings while keeping one record per line in the original file.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-readings-alt.png" alt="Tree">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-readings.png" alt="Source">
+  </div>
+  <div data-key="crash" data-name="Report.ips" data-types="IPS CRASH" data-note="Find the process, exception, termination reason and available frames from the crashed thread.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-crash.png" alt="Details">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-crash-alt.png" alt="Source">
+  </div>
+  <div data-key="journal" data-name="Journal.textpack" data-types="TextPack TextBundle" data-note="Read the bundled Markdown with its table and checklist. Embedded resources stay unloaded.">
+    <img src="../resources/icons/peek/documents.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-journal.png" alt="Preview">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-journal-alt.png" alt="Source">
+  </div>
+  <div data-key="survey" data-name="Survey.rst" data-types="RST reStructuredText" data-note="Compare headings, lists and a code sample with the original reStructuredText. File inclusion and raw directives are disabled.">
+    <img src="../resources/icons/peek/documents.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-survey.png" alt="Preview">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-survey-alt.png" alt="Source">
+  </div>
+  <div data-key="distance" data-name="Distance.tex" data-types="TeX LaTeX" data-note="Read sections and mathematical symbols without running TeX.">
+    <img src="../resources/icons/peek/documents.png" alt="">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-distance.png" alt="Preview">
+    <img loading="lazy" src="../resources/documentation/screenshots/demo-distance-alt.png" alt="Source">
+  </div>
   <div data-name="plugins.md" data-note="Compare the Markdown source with the formatted guide, code block and heading outline.">
     <img src="../resources/icons/peek/documents.png" alt="">
-    <img src="../resources/documentation/screenshots/markdown.png" alt="Formatted">
-    <img src="../resources/documentation/screenshots/markdown-source.png" alt="Source">
+    <img loading="lazy" src="../resources/documentation/screenshots/markdown.png" alt="Formatted">
+    <img loading="lazy" src="../resources/documentation/screenshots/markdown-source.png" alt="Source">
   </div>
   <div data-name="hero.svg" data-note="Reveal the artwork behind the SVG markup in the Quick View README.">
     <img src="../resources/icons/peek/images.png" alt="">
-    <img src="../resources/documentation/screenshots/hero-image.png" alt="Image">
-    <img src="../resources/documentation/screenshots/hero-source.png" alt="Source">
+    <img loading="lazy" src="../resources/documentation/screenshots/hero-image.png" alt="Image">
+    <img loading="lazy" src="../resources/documentation/screenshots/hero-source.png" alt="Source">
   </div>
   <div data-name="scratchpad.py" data-note="See the same Python file in the inline editor and the highlighted preview with its symbol outline.">
     <img src="../resources/icons/peek/code.png" alt="">
-    <img src="../resources/documentation/screenshots/python.png" alt="Formatted">
-    <img src="../resources/documentation/screenshots/inline.png" alt="Edit Inline">
+    <img loading="lazy" src="../resources/documentation/screenshots/python.png" alt="Formatted">
+    <img loading="lazy" src="../resources/documentation/screenshots/inline.png" alt="Edit Inline">
   </div>
   <div data-name="complete.oga" data-note="Compare the playback controls and waveform with the frequencies in a desktop notification sound.">
     <img src="../resources/icons/peek/media.png" alt="">
-    <img src="../resources/documentation/screenshots/spectrum.png" alt="Spectrogram">
-    <img src="../resources/documentation/screenshots/audio.png" alt="Play">
+    <img loading="lazy" src="../resources/documentation/screenshots/spectrum.png" alt="Spectrogram">
+    <img loading="lazy" src="../resources/documentation/screenshots/audio.png" alt="Play">
   </div>
   <div data-name="quickview.png" data-note="The owl icon, its dimensions and the palette sampled from its pixels.">
     <img src="../resources/icons/peek/images.png" alt="">
-    <img src="../resources/documentation/screenshots/owl.png" alt="Image">
+    <img loading="lazy" src="../resources/documentation/screenshots/owl.png" alt="Image">
   </div>
   <div data-name="metadata.json" data-note="The Plasma widget manifest expanded into a tree of typed values.">
     <img src="../resources/icons/peek/code.png" alt="">
-    <img src="../resources/documentation/screenshots/json.png" alt="Tree">
+    <img loading="lazy" src="../resources/documentation/screenshots/json.png" alt="Tree">
   </div>
   <div data-name="quickview-icons.zip" data-note="The icon archive with two folders open and compression savings for each entry.">
     <img src="../resources/icons/peek/folders.png" alt="">
-    <img src="../resources/documentation/screenshots/archive-icons.png" alt="Tree">
+    <img loading="lazy" src="../resources/documentation/screenshots/archive-icons.png" alt="Tree">
   </div>
   <div data-name="gupload" data-note="A project folder with a breakdown of storage by type, largest files and recent changes.">
     <img src="../resources/icons/peek/folders.png" alt="">
-    <img src="../resources/documentation/screenshots/folder-tree.png" alt="Tree">
+    <img loading="lazy" src="../resources/documentation/screenshots/folder-tree.png" alt="Tree">
   </div>
 </div>
 <script>
 const find = selector => document.querySelector(selector);
-const range = find('input');
+const range = find('input[type=range]');
+const search = find('#filter');
 const preview = find('figure');
 const space = find('#space');
 const files = Array.from(find('#samples').children, entry => {
@@ -124,9 +250,10 @@ const files = Array.from(find('#samples').children, entry => {
   const button = document.createElement('button');
   button.append(icon, entry.dataset.name);
   find('nav').append(button);
-  return {button, right, left, ...entry.dataset};
+  return {button, right, left, key:entry.dataset.name, ...entry.dataset};
 });
 let selected = 0;
+let visible = files;
 function split() {
   const {left, right} = files[selected];
   find('.pane').style.setProperty('--split', range.value + '%');
@@ -134,7 +261,14 @@ function split() {
 }
 function select(index) {
   selected = index;
-  const {name, note, left, right, button} = files[index];
+  const {name, note, left, right, button, key, types} = files[index];
+  find('#types').textContent = types?.split(' ').join(' · ') ?? '';
+  if (location.hash !== '#' + key) history.replaceState(null, '', '#' + key);
+  const nav = find('nav');
+  const box = button.getBoundingClientRect();
+  const bounds = nav.getBoundingClientRect();
+  if (box.top < bounds.top || box.bottom > bounds.bottom) nav.scrollTop += box.top - bounds.top - 5;
+  if (box.left < bounds.left || box.right > bounds.right) nav.scrollLeft += box.left - bounds.left - 5;
   files.forEach(file => file.button.setAttribute('aria-pressed', file.button === button));
   find('#closed strong').textContent = name;
   find('#photos').replaceChildren(...(left ? [right, left] : [right]));
@@ -143,7 +277,7 @@ function select(index) {
   find('figcaption').textContent = `${name} — ${note}`;
   range.hidden = find('.grip').hidden = !left;
   if (left) {
-    range.value = 36;
+    range.value = 25;
     range.setAttribute('aria-label', `${name}: ${left.alt} or ${right.alt}`);
     split();
   }
@@ -159,18 +293,38 @@ files.forEach(({button}, index) => button.onclick = () => { select(index); openP
 range.oninput = split;
 space.onclick = () => openPreview(preview.hidden);
 document.addEventListener('keydown', event => {
-  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.target === search || !visible.length || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === ' ' || event.key === 'Escape') {
     event.preventDefault();
     if (!event.repeat) openPreview(event.key === ' ' && preview.hidden);
   } else if (event.target !== range && ['ArrowDown','ArrowUp'].includes(event.key)) {
     event.preventDefault();
-    select((selected + (event.key === 'ArrowDown' ? 1 : -1) + files.length) % files.length);
+    const next = visible.indexOf(files[selected]) + (event.key === 'ArrowDown' ? 1 : -1);
+    select(files.indexOf(visible[(next + visible.length) % visible.length]));
     files[selected].button.focus();
   }
 });
-select(0);
-openPreview(true);
+function filter() {
+  const query = search.value.trim().toLowerCase().replace(/^\./, '');
+  visible = files.filter(({button, name, types, note}) => {
+    button.hidden = ![name, types, note].join(' ').toLowerCase().includes(query);
+    return !button.hidden;
+  });
+  find('#count').textContent = visible.length;
+  find('#empty').hidden = !!visible.length;
+  space.disabled = !visible.length;
+  if (visible.length && !visible.includes(files[selected])) select(files.indexOf(visible[0]));
+  openPreview(!!visible.length);
+  find('#closed').hidden = true;
+}
+search.oninput = filter;
+function fromLink() {
+  search.value = '';
+  filter();
+  select(Math.max(0, files.findIndex(file => file.key === location.hash.slice(1))));
+}
+window.onhashchange = fromLink;
+fromLink();
 </script>
 </body>
 </html>

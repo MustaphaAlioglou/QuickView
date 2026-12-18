@@ -264,8 +264,175 @@ class PreviewTools(unittest.TestCase):
         file_tools.filter_rows(table, "")
         self.assertFalse(table.isRowHidden(0))
 
+    def test_subtitle_timeline_follows_seek_and_selection(self):
+        cues = [
+            ["00:00:01,000", "00:00:02,000", "One"],
+            ["00:00:03,000", "00:00:04,000", "Two"],
+        ]
+        shell = self.open("sample.srt", {"text": "sample", "cues": cues})
+        seek = shell.findChild(q.QSlider, "cueTimeline")
+        tree = shell.body().findChild(q.QTreeWidget)
+        seek.setValue(3400)
+        self.assertEqual(tree.currentItem().text(2), "Two")
+        tree.setCurrentItem(tree.topLevelItem(0))
+        self.assertEqual(seek.value(), 1000)
+        shell.activate_mode("Source")
+        self.assertTrue(seek.isHidden())
+
+    def test_data_visualisations_keep_json_tree(self):
+        from PySide6.QtWidgets import QTabWidget
+        from tests.documents.test_expanded_previews import read
+
+        for name, source, title in [
+            (
+                "walk.geojson",
+                '{"type":"LineString","coordinates":[[1,2,10],[3,4,20]]}',
+                "Map",
+            ),
+            (
+                "capture.har",
+                '{"log":{"entries":[{"startedDateTime":"2025-01-01T00:00:00Z","time":30,"request":{"url":"https://a.test/","method":"GET"},"response":{"status":200}}]}}',
+                "Waterfall",
+            ),
+        ]:
+            with self.subTest(name=name):
+                shell = self.open(name, read(name, source))
+                tabs = shell.body()
+                self.assertIsInstance(tabs, QTabWidget)
+                self.assertEqual(tabs.tabText(0), title)
+                self.assertEqual(tabs.tabText(1), "Tree")
+                if title == "Waterfall":
+                    waterfall = tabs.widget(0)
+                    self.assertGreaterEqual(
+                        waterfall.viewport().width()
+                        - waterfall.columnViewportPosition(4),
+                        60,
+                    )
+                if title == "Map":
+                    slider = tabs.findChild(q.QSlider, "elevationTracker")
+                    slider.setValue(slider.maximum())
+                    self.assertIn("20 m", slider.accessibleDescription())
+
+    def test_reading_and_patch_views(self):
+        from tests.documents.test_expanded_previews import read
+
+        for name, source, title in [
+            ("notes.rst", "Title\n=====\n\nBody", "Preview"),
+            (
+                "work.patch",
+                "@@ -1 +1 @@\n-" + "old" * 100 + "\n+" + "new" * 100,
+                "Changes",
+            ),
+        ]:
+            shell = self.open(name, read(name, source))
+            self.assertEqual(shell.body().tabText(0), title)
+            self.assertEqual(shell.body().tabText(1), "Source")
+            actions = dict(
+                pair
+                for group in self.w._file_actions(self.w.current_path)
+                for pair in group
+            )
+            self.assertIn("Edit Inline", actions)
+            self.assertIn("Copy Contents", actions)
+            self.w._toggle_source_if_any()
+            self.assertEqual(shell.body().currentIndex(), 1)
+            self.w._toggle_source_if_any()
+            self.assertEqual(shell.body().currentIndex(), 0)
+            if title == "Changes":
+                table = shell.body().widget(0)
+                self.assertGreaterEqual(
+                    table.viewport().width() - table.columnViewportPosition(3), 80
+                )
+                self.assertNotEqual(
+                    shell.body().widget(0).item(0, 1).background(),
+                    shell.body().widget(0).item(0, 3).background(),
+                )
+
+    def test_textbundle_folder_uses_reader_and_never_follows_outside_note(self):
+        from qv.documents import extra_formats
+
+        note = self.root / "sample.textbundle"
+        note.mkdir()
+        (note / "text.md").write_text("# Title")
+        self.assertEqual(self.w.classify(str(note))[0], "extra")
+        fd = os.open(note, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        self.assertIn("<h1", extra_formats.decode(fd, {"name": note.name})["html"])
+        (note / "text.md").unlink()
+        (note / "text.md").symlink_to(self.root / "secret")
+        (self.root / "secret").write_text("private")
+        with self.assertRaises(OSError):
+            extra_formats.decode(fd, {"name": note.name})
+
+    def test_extension_sizes_include_nested_files(self):
+        (self.root / "one.txt").write_bytes(b"abc")
+        (self.root / "nested").mkdir()
+        (self.root / "nested" / "two.TXT").write_bytes(b"de")
+        scan = q.FolderScanner(str(self.root))
+        result = {}
+        scan.done.connect(result.update)
+        scan.run()
+        self.assertEqual(result["extensions"][".txt"], (5, 2))
+
+    def test_largest_archive_members_and_ratio(self):
+        shell = self.open(
+            "test.zip",
+            {
+                "entries": [["small", 2, False, 1], ["big", 1000, False, 10]],
+                "total": 1002,
+            },
+        )
+        labels = [label.text() for label in shell.inspector.findChildren(q.QLabel)]
+        self.assertIn("Largest Files", labels)
+        names = [
+            label.accessibleName() for label in shell.inspector.findChildren(q.QLabel)
+        ]
+        self.assertLess(names.index("big"), names.index("small"))
+        self.assertIn("Ratio", labels)
+
+    def test_rotation_with_assimp_and_optional_creative_apps(self):
+        from qv.artcraft import craft
+
+        with (
+            patch.object(craft, "installed", return_value=True),
+            patch.object(craft.os, "access", return_value=True),
+        ):
+            for ext in ("glb", "gltf", "fbx", "3mf"):
+                self.assertEqual(craft.renderer("sample." + ext, q.SETTINGS), "builtin")
+
+    def test_packaged_artwork_allows_archive_browsing(self):
+        path = self.root / "art.procreate"
+        path.touch()
+        self.w.show_files([str(path)])
+        self.w._display_image(str(path), q.QPixmap(32, 32), "32×32")
+        actions = dict(
+            pair for group in self.w._file_actions(str(path)) for pair in group
+        )
+        actions["Package Details"]()
+        self.assertEqual(self.w._render_job.request["op"], "extra")
+        self.w._render_job.frame(
+            b'{"kind":"Procreate","headers":["File"],"rows":[["data"]]}'
+        )
+        actions = dict(
+            pair
+            for group in self.w._file_actions(self.w.current_path)
+            for pair in group
+        )
+        actions["Browse Archive"]()
+        self.assertEqual(self.w._render_job.request["op"], "archive")
+
+    def test_new_readers_in_engine_scan(self):
+        from qv.preview.engines import engine_groups, install_help
+
+        engines = engine_groups(self.root)
+        names = set().union(*engines.values())
+        self.assertTrue(
+            {"Assimp", "Fontconfig", "JSON5", "Docutils", "pylatexenc"} <= names
+        )
+        self.assertIn("install.sh", install_help(["Docutils", "pylatexenc", "JSON5"]))
+
     def test_extra_format_routing(self):
-        for name in ("data.sqlite", "font.ttf", "demo.ipynb"):
+        for name in ("data.sqlite", "font.ttf", "demo.ipynb", "walk.gpx", "ride.tcx", "trail.kml", "tour.kmz"):
             (self.root / name).touch()
             self.assertEqual(self.w.classify(str(self.root / name))[0], "extra")
 

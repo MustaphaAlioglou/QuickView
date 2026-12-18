@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 
+from qv.documents import reading, routes
 from qv.images import design_formats
 from qv.media import score_formats
 
@@ -31,6 +32,8 @@ DIAGRAMS = {
     ".plantuml": "PlantUML",
 }
 KINDS = {
+    **routes.KINDS,
+    **reading.KINDS,
     **design_formats.KINDS,
     **score_formats.KINDS,
     **BOOKS,
@@ -178,6 +181,10 @@ def decode(fd, job):
     from qv.workers.craft import _copy
 
     ext = Path(job["name"]).suffix.lower()
+    if ext in reading.KINDS:
+        return reading.decode(fd, ext)
+    if ext in routes.KINDS:
+        return routes.decode(fd, ext)
     for reader in (design_formats, score_formats):
         if ext in reader.KINDS:
             return reader.decode(fd, job["name"])
@@ -232,11 +239,18 @@ def decode(fd, job):
         return doc
 
 
-def font_info(data):
+def font_info(data, axes):
     try:
         from fontTools.ttLib import TTFont
 
         with TTFont(io.BytesIO(data), fontNumber=0, lazy=True) as font:
+            if "fvar" in font:
+                for axis in font["fvar"].axes[:32]:
+                    axes[str(axis.axisTag)] = [
+                        axis.minValue,
+                        axis.defaultValue,
+                        axis.maxValue,
+                    ]
             cmap = font.getBestCmap() or {}
             pairs = (
                 sum(

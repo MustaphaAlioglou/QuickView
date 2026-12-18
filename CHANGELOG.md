@@ -31,6 +31,14 @@ project has no version tags yet, so entries are dated.
 
 ### Added
 
+- Offline GPX, KML, KMZ, TCX and GeoJSON previews with waypoint labels and a
+  linked elevation slider. HAR files show a request waterfall beside the JSON tree.
+- JSON Lines, NDJSON, JSON5 and JSONC trees, side-by-side unified patches,
+  Apple crash reports and reading views for TextBundle, TextPack, RST and LaTeX.
+- Assimp model imports, material and lighting controls, variable font axes and
+  language coverage. Sketch, Procreate, DWF and DWFx gain package details.
+- Subtitle timeline navigation, archive expansion ratios and largest files,
+  plus folder storage totals grouped by extension.
 - Build scripts for RPM, DEB, Arch Linux, Flatpak and AppImage packages, plus
   an installer that verifies checksums for the three native formats.
 - **Inline editing** of supported text files, with Save and Save As.

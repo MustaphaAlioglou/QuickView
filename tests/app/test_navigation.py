@@ -745,6 +745,7 @@ class Navigation(unittest.TestCase):
         w = self.w
         for name, corrected, shortcut in (
             ("example.ipynb", '{"cells":[]}', False),
+            ("walk.gpx", '<gpx><wpt lat="1" lon="2"/></gpx>', False),
             ("compose.yaml", "services: {}", True),
             ("diagram.gv", "graph {}", True),
             ("diagram.puml", "@startuml\na -> b\n@enduml", False),

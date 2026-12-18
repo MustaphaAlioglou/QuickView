@@ -8,7 +8,9 @@ if __name__ == "__main__":
     # repository_command runs this file with python -I, without qv on sys.path.
     import runpy
 
-    runpy.run_path(str(Path(__file__).with_name("extra_readers.py")), run_name="__main__")
+    runpy.run_path(
+        str(Path(__file__).with_name("extra_readers.py")), run_name="__main__"
+    )
 else:
     from qv.documents.extra_readers import (
         DISK_IMAGES as DISK_IMAGES,
@@ -122,11 +124,35 @@ def show(window, path, **options):
 
     def done(ok, error):
         if not hasattr(shell, "extra_doc"):
-            if kind == "Comic":
+            if kind == "TextBundle":
+                window.clear_content()
+                window.current_kind = "folder"
+                window.show_folder(path)
+            elif kind in (
+                "Comic",
+                "KMZ",
+                "TextPack",
+                "Sketch",
+                "Procreate",
+                "DWF",
+                "DWFx",
+            ):
                 window.clear_content()
                 window.current_kind = "archive"
                 window.show_archive(path, mime)
-            elif kind in ("Notebook", "Compose", "Graphviz", "PlantUML"):
+            elif kind in (
+                "Notebook",
+                "Compose",
+                "Graphviz",
+                "PlantUML",
+                "GPX",
+                "KML",
+                "TCX",
+                "Patch",
+                "Crash Report",
+                "LaTeX",
+                "reStructuredText",
+            ):
                 window.clear_content()
                 window.show_text(
                     path, warning=("Could not read this document.", "Showing source")
@@ -136,6 +162,15 @@ def show(window, path, **options):
                 message = f"Could not preview this {kind} file."
                 if kind == "DjVu" and not os.access("/usr/bin/ddjvu", os.X_OK):
                     message = "Install DjVuLibre for DjVu previews."
+                if kind == "3D Model" and Path(path).suffix.lower() not in (
+                    ".obj",
+                    ".stl",
+                ):
+                    message = (
+                        "Could not load this mesh. Use a self-contained model."
+                        if os.access("/usr/bin/assimp", os.X_OK)
+                        else "Install Assimp for this 3D format."
+                    )
                 shell.banner.show_message(message, "warn")
                 window._path_actions(shell.inspector, path)
 

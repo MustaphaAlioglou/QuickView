@@ -48,6 +48,83 @@ class Formats(unittest.TestCase):
             self.assertFalse(extra.detect(name, ""))
         self.assertIn(".iso", extra.DISK_IMAGES)
 
+    def test_routes_preview_offline_with_distance_elevation_and_source(self):
+        import base64
+
+        from PIL import Image
+
+        samples = {
+            "walk.GPX": '<gpx xmlns="urn:gpx"><trk><trkseg><trkpt lat="0" lon="0"><ele>10</ele></trkpt>'
+            '<trkpt lat="0" lon="0.01"><ele>35</ele></trkpt></trkseg></trk></gpx>',
+            "walk.kml": "<kml><Placemark><LineString><coordinates>0,0,10 0.01,0,35</coordinates>"
+            "</LineString></Placemark></kml>",
+            "walk.tcx": "<TrainingCenterDatabase><Track>"
+            + "".join(
+                f"<Trackpoint><Position><LatitudeDegrees>0</LatitudeDegrees>"
+                f"<LongitudeDegrees>{lon}</LongitudeDegrees></Position>"
+                f"<AltitudeMeters>{height}</AltitudeMeters></Trackpoint>"
+                for lon, height in [(0, 10), (0.01, 35)]
+            )
+            + "</Track></TrainingCenterDatabase>",
+        }
+        for name, xml in samples.items():
+            with self.subTest(name=name):
+                doc = self.decode(name, xml)
+                self.assertEqual(doc["source"], xml)
+                self.assertEqual(dict(doc["stats"])["Distance"], "1.11 km")
+                self.assertEqual(dict(doc["rows"])["Ascent"], "25 m")
+                with Image.open(
+                    io.BytesIO(base64.b64decode(doc["image_b64"]))
+                ) as image:
+                    self.assertEqual(image.format, "PNG")
+                    self.assertGreater(len(image.getcolors(65536)), 2)
+
+    def test_routes_exclude_gaps_and_cross_the_date_line(self):
+        doc = self.decode(
+            "trip.gpx",
+            '<gpx><rte><rtept lat="0" lon="179.99"/>'
+            '<rtept lat="0" lon="-179.99"/></rte>'
+            '<wpt lat="30" lon="30"/></gpx>',
+        )
+        self.assertEqual(dict(doc["stats"])["Distance"], "2.22 km")
+        self.assertNotIn("Ascent", dict(doc["rows"]))
+        self.assertEqual(dict(doc["stats"])["Points"], "3")
+
+    def test_kmz_prefers_doc_kml_and_reads_google_earth_tracks(self):
+        import zipfile
+
+        data = io.BytesIO()
+        track = (
+            '<kml xmlns:gx="http://www.google.com/kml/ext/2.2"><gx:Track>'
+            "<gx:coord>0 0 95</gx:coord><gx:coord>0 0.01 60</gx:coord>"
+            "</gx:Track></kml>"
+        )
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("other.kml", "<kml/>")
+            archive.writestr("doc.kml", track)
+        doc = self.decode("tour.kmz", data.getvalue())
+        self.assertEqual(doc["source"], track)
+        self.assertEqual(dict(doc["rows"])["Descent"], "35 m")
+
+    def test_kmz_limits_decompressed_xml(self):
+        import zipfile
+
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("doc.kml", b" " * (8 << 20) + b"<kml/>")
+        with self.assertRaisesRegex(ValueError, "8 MiB"):
+            self.decode("large.kmz", data.getvalue())
+
+    def test_route_rejects_invalid_or_unsafe_xml(self):
+        for xml in (
+            "<gpx/>",
+            '<gpx><wpt lat="nan" lon="2"/></gpx>',
+            '<gpx><wpt lat="91" lon="2"/></gpx>',
+            '<!DOCTYPE gpx [<!ENTITY x "1">]><gpx><wpt lat="&x;" lon="0"/></gpx>',
+        ):
+            with self.assertRaises(ValueError):
+                self.decode("trip.gpx", xml)
+
     def test_sqlite_tables_are_bounded_and_quoted(self):
         path = self.folder / "sample.db"
         db = sqlite3.connect(path)

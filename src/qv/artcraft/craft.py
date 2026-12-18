@@ -89,6 +89,9 @@ def renderer(path, settings):
         return "builtin"
     kind = next((key for key, value in TYPES.items() if value == app), None)
     choice = settings.get(f"{kind}_renderer", "auto")
+    if (ext in (".fbx", ".3mf") and choice == "auto"
+            and os.access("/usr/bin/assimp", os.X_OK)):
+        return "builtin"
     if choice == "builtin":
         return "builtin"
     if app in OFFICE:

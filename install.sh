@@ -219,7 +219,7 @@ else
 fi
 
 # Only local wheels are imported by workers. Keep optional views independent.
-for deps in 'Pillow>=10' 'pymupdf>=1.24' 'pypdf>=5' 'duckdb>=1.2' 'fonttools>=4' 'tree-sitter>=0.25 tree-sitter-python tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c tree-sitter-cpp tree-sitter-java'; do
+for deps in 'json5' 'docutils' 'pylatexenc' 'Pillow>=10' 'pymupdf>=1.24' 'pypdf>=5' 'duckdb>=1.2' 'fonttools>=4' 'tree-sitter>=0.25 tree-sitter-python tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c tree-sitter-cpp tree-sitter-java'; do
     PYTHONNOUSERSITE=1 PIP_USER=0 "$PY" -m pip install --quiet --only-binary=:all: $deps ||
         echo "  Optional preview tools unavailable: $deps"
 done

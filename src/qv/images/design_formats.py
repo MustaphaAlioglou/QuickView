@@ -18,7 +18,9 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from qv.rendering.renderers import _encode
 
+PACKAGES = {".sketch": "Sketch", ".procreate": "Procreate", ".dwf": "DWF", ".dwfx": "DWFx"}
 KINDS = {
+    **PACKAGES,
     ".blend": "Blender",
     ".blend1": "Blender",
     ".fcstd": "FreeCAD",
@@ -458,8 +460,63 @@ def _kdenlive(root, source):
     )
 
 
+def _package(fd, ext):
+    import json
+    import plistlib
+    from PySide6.QtCore import QFile, QIODevice
+    from qv.images.decode import _decode_kra
+
+    rows = []
+    budget = LIMIT
+    with os.fdopen(os.dup(fd), "rb") as stream, zipfile.ZipFile(stream) as archive:
+        members = [m for m in archive.infolist() if not m.is_dir()]
+        for member in members[:MAX_ROWS]:
+            name = member.filename
+            if member.file_size > budget:
+                continue
+            if not (
+                (ext == ".sketch" and name.startswith("pages/") and name.endswith(".json"))
+                or (ext == ".procreate" and name == "Document.archive")
+                or (ext in (".dwf", ".dwfx") and name.lower().endswith(("manifest.xml", ".fpage")))
+            ):
+                continue
+            budget -= member.file_size
+            try:
+                with archive.open(member) as part:
+                    data = part.read(member.file_size)
+                if ext == ".sketch":
+                    page = json.loads(data)
+                    rows.append(["Page", page.get("name", name), f"{len(page.get('layers', []))} layers"])
+                elif ext == ".procreate":
+                    objects = plistlib.loads(data).get("$objects", [])
+                    layers = sum(isinstance(obj, dict) and "opacity" in obj for obj in objects)
+                    if layers:
+                        rows.append(["Layers", "With opacity data", layers])
+                else:
+                    root, _ = _xml(data)
+                    for node in root.iter():
+                        if node.tag.rsplit("}", 1)[-1] in ("Section", "FixedPage"):
+                            rows.append(
+                                ["Sheet", node.get("Title") or node.get("Name") or name, node.get("Type", "")]
+                            )
+                        if len(rows) >= MAX_ROWS:
+                            break
+            except (ValueError, KeyError, TypeError, AttributeError, plistlib.InvalidFileException):
+                continue
+            if len(rows) >= MAX_ROWS:
+                break
+        rows.extend(["Member", m.filename, f"{m.file_size:,} bytes"] for m in members[:MAX_ROWS])
+    source = QFile()
+    image = None
+    if source.open(fd, QIODevice.ReadOnly):
+        image, _ = _decode_kra(source, 1100, 1100)
+    return _document(["Type", "Name", "Details"], rows, [("Members", len(members))], image=image)
+
+
 def decode(fd, name):
     ext = Path(name).suffix.lower()
+    if ext in PACKAGES:
+        return _package(fd, ext)
     if ext in (".blend", ".blend1"):
         return _blender(fd)
     if ext == ".fcstd":

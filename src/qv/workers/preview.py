@@ -133,7 +133,7 @@ def main() -> int:
     src = QFile()
     # A folder arrives as a directory descriptor, which QFile will not open;
     # the "thumbs" op reads files relative to it instead.
-    if job.get("op") not in ("thumbs", "action", "compare") and not src.open(
+    if job.get("op") not in ("thumbs", "action", "compare", "extra") and not src.open(
             fd, QIODevice.OpenModeFlag.ReadOnly):
         send(sock, json.dumps({"ok": False, "error": "cannot open fd"}).encode())
         return 1

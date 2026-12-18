@@ -140,7 +140,7 @@ SUITE_ONLY_MIMES = (
 # titlebar button flipping between them the way it does for HTML.
 MARKDOWN_MIMES = ("text/markdown", "text/x-markdown")
 JSON_TREE_MAX_NODES = 20000  # renderers.JSON_MAX_NODES; not imported here
-JSON_EXTENSIONS = {".json", ".geojson", ".har", ".webmanifest", ".topojson", ".xcstrings"}
+JSON_EXTENSIONS = {".json", ".jsonl", ".ndjson", ".json5", ".jsonc", ".geojson", ".har", ".webmanifest", ".topojson", ".xcstrings"}
 DELIMITED_EXTENSIONS = {".csv", ".tsv", ".tab", ".psv"}
 DELIMITED_MIMES = ("text/csv", "text/tab-separated-values")
 MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mkdn"}
@@ -499,6 +499,7 @@ class FolderScanner(QObject):
         start = time.monotonic()
         total = files = folders = seen = 0
         by_cat = {}
+        extensions = {}
         largest, newest = [], []
         complete = True
         sizes = {}
@@ -535,6 +536,9 @@ class FolderScanner(QObject):
                         continue
                     files += 1
                     total += st.st_size
+                    suffix = os.path.splitext(entry.name)[1].casefold() or "No Extension"
+                    size, count = extensions.get(suffix, (0, 0))
+                    extensions[suffix] = (size + st.st_size, count + 1)
                     key = top or entry.name
                     sizes[key] = sizes.get(key, 0) + st.st_size
                     cat = views.category_of(entry.name)
@@ -557,6 +561,7 @@ class FolderScanner(QObject):
         self.done.emit({
             "path": self._path, "total": total, "files": files,
             "folders": folders, "complete": complete, "by_cat": by_cat, "sizes": sizes,
+            "extensions": extensions,
             "largest": sorted(largest, reverse=True),
             "newest": sorted(newest, reverse=True),
         })
@@ -1704,6 +1709,9 @@ class QuickView(QWidget):
         if not os.path.exists(path):
             return "missing", ""
         if os.path.isdir(path):
+            if (path.lower().endswith(".textbundle") and
+                    SETTINGS["extra_readers"] == SETTINGS["enhanced_previews"] == "on"):
+                return "extra", "inode/directory"
             return "folder", "inode/directory"
         mime_type = self.mime_db.mimeTypeForFile(path)
         mime = mime_type.name()
@@ -1721,6 +1729,8 @@ class QuickView(QWidget):
             return "mail", mime
         if ext in extra_formats.DISK_IMAGES:
             return "archive", mime
+        if ext in DESIGN_PACKAGES:
+            return "image", mime
         if (extra_formats.detect(path, mime) and
                 (ext not in readers.KINDS or SETTINGS["extra_readers"] == SETTINGS["enhanced_previews"] == "on")):
             return "extra", mime
@@ -1764,7 +1774,6 @@ class QuickView(QWidget):
         if mime in MARKDOWN_MIMES or ext in MARKDOWN_EXTENSIONS:
             return "markdown", mime
         if ext in JSON_EXTENSIONS or (
-                ext not in (".jsonc", ".json5") and
                 (mime == "application/json" or mime.endswith("+json"))):
             return "json", mime
         if ext in DELIMITED_EXTENSIONS or mime in DELIMITED_MIMES:
@@ -2619,7 +2628,8 @@ class QuickView(QWidget):
                     top_item.child(i).setExpanded(
                         top_item.child(i).childCount() <= 12)
             tree.setCurrentItem(top_item)
-        shell.set_body(tree)
+        from qv.preview.visuals import json_tabs
+        shell.set_body(json_tabs(tree,doc,self.theme))
         self._json_tree = tree
 
         insp = shell.inspector
@@ -4468,6 +4478,8 @@ class QuickView(QWidget):
             table.setIndentation(0)
             for column in (0, 1):
                 table.setColumnWidth(column, table.fontMetrics().horizontalAdvance("00:00:00,000") + 28)
+            from qv.preview.visuals import cue_timeline
+            timeline = cue_timeline(table, shell)
             stack.addWidget(table)
             stack.addWidget(edit)
             shell.set_body(stack)
@@ -4511,6 +4523,7 @@ class QuickView(QWidget):
                 self._showing_source = mode == "Source"
                 if cues:
                     stack.setCurrentWidget(edit if self._showing_source else table)
+                    timeline.setVisible(not self._showing_source)
                     wrap.setVisible(self._showing_source)
                     shell.status.setVisible(self._showing_source)
                 elif self._showing_source:
@@ -5158,6 +5171,11 @@ class QuickView(QWidget):
             # A file deeper down opens with back pointing at its own folder.
             return lambda: self._open_folder_child(full)
 
+        if scan and scan.get("extensions"):
+            insp.section("File Types", "by size" if scan["complete"] else "partial")
+            types = sorted(scan["extensions"].items(), key=lambda pair: -pair[1][0])
+            insp.items([(None, suffix, f"{count:,}  ·  {views.human_size(size)}", None)
+                        for suffix, (size, count) in types[:8]])
         if scan is not None and scan["largest"]:
             insp.section("Largest", "files only")
             insp.items([
@@ -5321,7 +5339,17 @@ class QuickView(QWidget):
                   views.human_size(by_cat[cat][0]), colour)
                  for cat, colour in views.CATEGORIES if cat in by_cat],
                 key=lambda r: -r[1]))
+        largest = sorted((row for row in files if row[1]), key=lambda row: -row[1])[:5]
+        if largest:
+            insp.section("Largest Files", "listed" if listing.get("truncated") else "expanded")
+            ranked = []
+            for name, size, _, packed, _enc in largest:
+                ratio = f"  ·  {size / packed:.1f}×" if has_packed and packed else ""
+                ranked.append((None, name, views.human_size(size) + ratio, None))
+            insp.items(ranked)
         insp.section("Archive")
+        if total and archive_size:
+            insp.kv("Ratio", f"{'' if exact else '≥ '}{total/archive_size:.2f} : 1")
         insp.kv("Format", ", ".join(x for x in (fmt, listing.get("method")) if x))
         if solid:
             insp.kv("Solid", "Yes")
@@ -5683,13 +5711,28 @@ class QuickView(QWidget):
                     break
         is_member = path in self._member_of
         real = self.archive_origin(path)
-        if kind in ("text", "markdown", "html", "json", "csv", "svg") and not is_member:
+        ext = os.path.splitext(path)[1].lower()
+        text_file = kind in ("text", "markdown", "html", "json", "csv", "svg") or (
+            kind == "extra" and ext in (".tex", ".rst", ".crash", ".ips", ".diff", ".patch", ".gpx", ".kml", ".tcx"))
+        if text_file and not is_member:
             if not os.path.islink(path) and os.path.isfile(path) and os.access(path, os.W_OK):
                 add("Edit Inline", self._edit_inline)
             editor = self._text_editor()
             if editor:
                 add("Edit Text",
                     lambda: self._launch([editor, "%f"], path))
+        if (kind in ("image", "archive") and ext in DESIGN_PACKAGES
+                and SETTINGS["extra_readers"] == SETTINGS["enhanced_previews"] == "on"):
+            def details():
+                self.current_kind = "extra"
+                extra_formats.show(self, path)
+            add("Package Details", details)
+        if (kind in ("image", "extra") and ext in DESIGN_PACKAGES | {".textpack", ".kmz"}):
+            def browse():
+                self.clear_content()
+                self.current_kind = "archive"
+                self.show_archive(path, self.mime_db.mimeTypeForFile(path).name())
+            add("Browse Archive", browse)
         if kind == "archive" and shutil.which("ark"):
             folder = os.path.dirname(real)
             add("Extract Here", lambda: self._launch(
@@ -5716,7 +5759,7 @@ class QuickView(QWidget):
         groups.append(file_tools.actions(self, path))
         groups.append([])
 
-        if kind in ("text", "markdown", "html", "json", "csv", "svg"):
+        if text_file:
             add("Copy Contents", lambda: self._copy_contents(path))
         if not image:
             add("Copy File", lambda: self._copy_file(path))
@@ -5744,6 +5787,10 @@ class QuickView(QWidget):
         subprocess.Popen([os.path.join(CHECKOUT, "bin", "quickview"), "--settings"])
 
     def _toggle_source_if_any(self):
+        if self.current_kind == "extra" and self._shell and hasattr(self._shell, "source_tab"):
+            tabs = self._shell.body()
+            tabs.setCurrentIndex(0 if tabs.currentIndex() == self._shell.source_tab else self._shell.source_tab)
+            return
         if self.current_kind == "text" and self._shell and "Source" in self._shell.available_modes:
             mode = "Formatted" if self._showing_source else "Source"
             self._shell.activate_mode(mode)

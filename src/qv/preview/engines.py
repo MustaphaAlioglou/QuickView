@@ -90,7 +90,9 @@ def engine_groups(root):
                       "Page OCR": page_ocr_available()},
         "Images": {"ExifTool": executable("exiftool"), "LightCraft": executable("lightcraft-cli")},
         "Media": {"FFmpeg": executable("ffmpeg"), "FFprobe": executable("ffprobe")},
-        "Formats": {"Graphviz": executable("dot"), "DuckDB": reader("duckdb"),
+        "Formats": {"Assimp": executable("assimp"), "Fontconfig": executable("fc-query"),
+                    "Docutils": reader("docutils"), "pylatexenc": reader("pylatexenc"), "JSON5": reader("json5"),
+                    "Graphviz": executable("dot"), "DuckDB": reader("duckdb"),
                     "FontTools": reader("fontTools"), "Ghostscript": executable("gs"),
                     "Calibre": executable("ebook-convert"), "Pillow": reader("PIL"),
                     "MuPDF": reader("pymupdf"), "DjVu": executable("ddjvu"),
@@ -101,7 +103,7 @@ def engine_groups(root):
 def install_help(missing):
     """Point people to the installation location the sandbox actually sees."""
     missing = set(missing)
-    python = missing & {"Tree-sitter", "PDF Details", "DuckDB", "FontTools", "Pillow", "MuPDF"}
+    python = missing & {"Tree-sitter", "PDF Details", "DuckDB", "FontTools", "Pillow", "MuPDF", "Docutils", "pylatexenc", "JSON5"}
     javascript = missing & {"Shiki", "Node", "KaTeX", "Mermaid"}
     packages = {"PDF Text": "Poppler utilities", "Poppler": "Poppler utilities",
                 "Page OCR": "Poppler utilities and Tesseract", "FFprobe": "FFmpeg",

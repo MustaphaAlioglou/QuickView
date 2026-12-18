@@ -1,7 +1,7 @@
 <div align="center">
   <h1 align="center"><img align="middle" src="resources/icons/quickview.png" width="11%" alt=""> <img align="middle" src="resources/documentation/illustrations/hero.svg" width="86%" alt="Quick View for Linux — Press Space to Preview a File"></h1>
   <p align="center"><strong>Select a file in Dolphin, press Space and use the arrow keys to browse.</strong><br>Press Space again or Esc to close the preview.</p>
-  <p align="center"><a href="#install">Install</a> · <a href="#release-packages">Release Packages</a> · <a href="#file-managers-and-shortcuts">File Managers</a> · <a href="#features">Previews</a> · <a href="#settings">Settings</a> · <a href="docs/guides/previews.md">Format Guide</a></p>
+  <p align="center"><a href="#install">Install</a> · <a href="#release-packages">Release Packages</a> · <a href="#file-managers-and-shortcuts">File Managers</a> · <a href="#gallery">Gallery</a> · <a href="#features">Previews</a> · <a href="#settings">Settings</a> · <a href="docs/guides/previews.md">Format Guide</a></p>
 </div>
 
 Quick View opens a preview without leaving your file manager. Read a document, jump to a function or look inside a ZIP, then move to the next file with **→**.
@@ -10,9 +10,50 @@ Quick View opens a preview without leaving your file manager. Read a document, j
 
 [Install from source](#install-from-source), then select a file in your [file manager](#file-managers-and-shortcuts) or run `quickview README.md` from this checkout. Try **Ctrl+U** to see the Markdown behind this page. [Find a file type and its views](#features) or [compare two selections](#compare-files).
 
-**[Try the interactive demo](https://deathrashed.github.io/QuickView/)** · [Offline version](docs/demo.html): run `xdg-open docs/demo.html` from a local checkout.
+## <img src="resources/icons/peek/images.png" width="32" align="middle" alt=""> Gallery
 
-Choose `plugins.md` and drag the amber divider to compare **Source** with **Formatted**. Try `hero.svg`, `scratchpad.py` or `complete.oga` for more comparisons. Use **↑ ↓** to browse the eight samples and **Space** to hide or show the preview. The demo uses real screenshots, not a live viewer.
+**[Explore 24 sample files](https://deathrashed.github.io/QuickView/)** or open the [offline gallery](docs/demo.html) with `xdg-open docs/demo.html` from this checkout.
+
+Search for a filename or extension, then use **↑ ↓** outside the search box to browse. Press **Space** to hide or show the preview. Drag the amber divider in 19 comparisons to see two views of the same file. The gallery uses screenshots captured in Quick View. Open your own files in the app to rotate models, scrub timelines or explore a tree.
+
+| [Routes and Elevation](https://deathrashed.github.io/QuickView/#ridge) | [3D Models](https://deathrashed.github.io/QuickView/#orbit) |
+| --- | --- |
+| [![Route map with waypoint labels and an elevation profile](resources/documentation/screenshots/demo-ridge.png)](https://deathrashed.github.io/QuickView/#ridge)<br>Follow a hike from the trailhead to the lookout | [![Amber 3D mesh with shaded surfaces](resources/documentation/screenshots/demo-orbit.png)](https://deathrashed.github.io/QuickView/#orbit)<br>Compare the mesh with lighting on and off |
+
+| [Network Requests](https://deathrashed.github.io/QuickView/#loading) | [Unified Patches](https://deathrashed.github.io/QuickView/#patch) |
+| --- | --- |
+| [![Request durations and status codes in a HAR capture](resources/documentation/screenshots/demo-loading.png)](https://deathrashed.github.io/QuickView/#loading)<br>Find overlapping requests in a HAR waterfall | [![Side-by-side patch with red deletions and green additions](resources/documentation/screenshots/demo-patch.png)](https://deathrashed.github.io/QuickView/#patch)<br>Match removed lines to their replacements |
+
+<details>
+<summary><strong>12 More Previews</strong> · Maps, subtitles, fonts, design files, structured data, documents and storage</summary>
+
+| [GeoJSON](https://deathrashed.github.io/QuickView/#loop) | [Subtitles](https://deathrashed.github.io/QuickView/#walk) |
+| --- | --- |
+| [![Offline route with named points](resources/documentation/screenshots/demo-loop.png)](https://deathrashed.github.io/QuickView/#loop)<br>Compare a map with its geometry tree | [![Subtitle timeline and dialogue with start and end times](resources/documentation/screenshots/demo-walk.png)](https://deathrashed.github.io/QuickView/#walk)<br>Move between timed cues and source text |
+
+| [Variable Fonts](https://deathrashed.github.io/QuickView/#font) | [Design Packages](https://deathrashed.github.io/QuickView/#atlas) |
+| --- | --- |
+| [![Cantarell specimen with a weight control](resources/documentation/screenshots/demo-font.png)](https://deathrashed.github.io/QuickView/#font)<br>Compare two weights of Cantarell | [![Sketch thumbnail of the Quick View owl](resources/documentation/screenshots/demo-atlas.png)](https://deathrashed.github.io/QuickView/#atlas)<br>Look inside a Sketch project |
+
+| [JSON5](https://deathrashed.github.io/QuickView/#theme) | [JSON Lines](https://deathrashed.github.io/QuickView/#readings) |
+| --- | --- |
+| [![Typed tree of JSON5 configuration values](resources/documentation/screenshots/demo-theme.png)](https://deathrashed.github.io/QuickView/#theme)<br>Read a configuration file with comments | [![JSON Lines readings expanded into a tree](resources/documentation/screenshots/demo-readings-alt.png)](https://deathrashed.github.io/QuickView/#readings)<br>Expand one sensor record at a time |
+
+| [TextPack](https://deathrashed.github.io/QuickView/#journal) | [reStructuredText](https://deathrashed.github.io/QuickView/#survey) |
+| --- | --- |
+| [![Formatted field notes with a table and checklist](resources/documentation/screenshots/demo-journal.png)](https://deathrashed.github.io/QuickView/#journal)<br>Read a bundled Markdown journal | [![Survey headings, observations and sample code](resources/documentation/screenshots/demo-survey.png)](https://deathrashed.github.io/QuickView/#survey)<br>Compare the survey notes with their markup |
+
+| [LaTeX](https://deathrashed.github.io/QuickView/#distance) | [Crash Reports](https://deathrashed.github.io/QuickView/#crash) |
+| --- | --- |
+| [![LaTeX document in reading view](resources/documentation/screenshots/demo-distance.png)](https://deathrashed.github.io/QuickView/#distance)<br>Read a formula without running TeX | [![Process and termination details from an IPS report](resources/documentation/screenshots/demo-crash.png)](https://deathrashed.github.io/QuickView/#crash)<br>Locate the exception and thread frames |
+
+| [Folder Treemaps](https://deathrashed.github.io/QuickView/#folder) | [Archive Warnings](https://deathrashed.github.io/QuickView/#zip) |
+| --- | --- |
+| [![Folder contents drawn as tiles sized by bytes](resources/documentation/screenshots/demo-folder.png)](https://deathrashed.github.io/QuickView/#folder)<br>See which files use the most space | [![ZIP listing with a warning and largest entries](resources/documentation/screenshots/demo-zip.png)](https://deathrashed.github.io/QuickView/#zip)<br>Check the expansion ratio before extracting |
+
+</details>
+
+### Image Colours and Channels
 
 ![Quick View displaying its owl icon with PNG dimensions, alpha channel, colour palette and zoom controls](resources/documentation/screenshots/owl.png)
 
@@ -204,9 +245,9 @@ Use **Tree** to follow a directory down through its subfolders. To find what tak
 
 | Select | Views | What you can do |
 | --- | --- | --- |
-| Folder | Grid, List, Tree, Treemap | Browse thumbnails, sort, search, copy a listing, find duplicates by SHA-256 or make a ZIP. Folder tools include hidden files and skip symlinks. |
+| Folder | Grid, List, Tree, Treemap | Double-click a treemap tile to open it. Check the eight file extensions using the most space across subfolders. Browse thumbnails, sort, search, copy a listing, find duplicates by SHA-256 or make a ZIP. Folder tools include hidden files and skip symlinks. |
 | Git project | Repository | Review changes against HEAD, blame, history, branches, tags, tracked languages, dependencies and the plain-text README. Detailed views need Git and a local `.git` directory. |
-| `.zip` `.rar` `.7z` `.tar` `.tgz` `.tbz` `.tbz2` `.txz` | Tree, Flat List | Search entries, compare packed and expanded sizes, extract selected files or test an archive with 7z. ZIP and TAR have built-in readers. |
+| `.zip` `.rar` `.7z` `.tar` `.tgz` `.tbz` `.tbz2` `.txz` | Tree, Flat List | Check the expansion ratio, the five largest listed files and unusual expansion warnings. Search entries, compare packed and expanded sizes, extract selected files or test an archive with 7z. ZIP and TAR have built-in readers. |
 | `.gz` `.bz2` `.xz` | Tree, Flat List | Browse a compressed TAR or preview the single compressed file. |
 | `.jar` `.war` `.apk` `.aab` `.ipa` | Tree, Flat List | Inspect the ZIP contents and open individual resources. |
 | `.iso` `.dmg` `.img` `.vhd` `.vhdx` `.vdi` `.vmdk` `.qcow2` | Tree, Flat List | Browse contents without mounting the image when an installed archive tool can read it. |
@@ -229,7 +270,13 @@ In an archive, **Enter** previews one file using a private temporary copy. **Bac
 | `.canvas` · `.mermaid` `.mmd` | Canvas or formatted diagram, Source | Explore an Obsidian canvas or read a Mermaid diagram. Optional local renderers handle Mermaid and KaTeX math. |
 | `.html` `.htm` | Rendered, Source | Inspect a local page with JavaScript disabled and network requests blocked. Strict sandbox mode shows text. |
 | Scripts and programs, including `.sh` `.bash` `.zsh` `.fish` `.py` `.js` `.jsx` `.ts` `.tsx` `.rs` `.go` `.java` `.kt` `.c` `.cpp` `.cs` `.rb` `.php` `.lua` `.sql` | Formatted, Source, Structure, Changes where available | Jump to a symbol, fold a block, inspect imports and tasks, or use **Minimap** to jump through a long file. **Format Code** supports Python, JavaScript and SQL with the corresponding formatter. |
-| Text and configuration, including `.txt` `.log` `.rst` `.ini` `.cfg` `.conf` `.toml` `.xml` `.css` `.env` `.desktop` `.service` `.tex` `.diff` `.patch` `.jsonc` `.json5` | Plain text or highlighted code | Search and copy text. The default read limit is 1 MiB and the highlighting limit is 256 KiB. |
+| `.textbundle` folders and `.textpack` archives | Preview, Source | Read the bundled Markdown note, including lists, tables and code. Images and linked resources stay unloaded. |
+| `.rst` and `.tex` | Preview, Source | Docutils formats reStructuredText with file inclusion and raw directives disabled. pylatexenc converts LaTeX headings, prose and math symbols into a reading view without running TeX. |
+| `.crash` and `.ips` | Details, Source | Inspect Apple crash reports for the process, exception, termination reason and available frames from the crashed thread. |
+| `.diff` and `.patch` | Changes, Source | Compare unified patches side by side with line numbers and coloured deletions and additions. The first 1,000 rows are shown, up to 1,000 characters per side. |
+| Text and configuration, including `.txt` `.log` `.ini` `.cfg` `.conf` `.toml` `.xml` `.css` `.env` `.desktop` `.service` | Plain text or highlighted code | Search and copy text. The default read limit is 1 MiB and the highlighting limit is 256 KiB. |
+
+The note, document, crash and patch readers accept up to 2 MiB of text. Their Source tabs show up to 240,000 characters. Use **Ctrl+U** to switch views.
 
 Quick View also recognises the following extensions as text. Syntax colours, folding and symbol navigation depend on the language and installed tools.
 
@@ -239,7 +286,7 @@ Quick View also recognises the following extensions as text. Syntax colours, fol
 | Scripts and language tools | `.command` `.ksh` `.pyi` `.pyw` `.pl` `.r` `.rake` `.gemspec` `.kts` |
 | Web development | `.mjs` `.cjs` `.cts` `.scss` `.sass` `.less` |
 | Builds and project settings | `.mk` `.make` `.cmake` `.dockerfile` `.editorconfig` `.gitignore` `.gitattributes` `.profile` `.properties` `.xcconfig` |
-| Bibliographies, translations and crash reports | `.bib` `.strings` `.crash` |
+| Bibliographies and translations | `.bib` `.strings` |
 
 **Local Links** is off by default. Enable it for backlinks and Obsidian embeds in the same folder. Quick View skips hidden files, subfolders and symlinks during that lookup.
 
@@ -258,12 +305,16 @@ The outline beside `system_cleanup.sh` lists ten symbols. Select a function to r
 
 | Files | Views | What you can inspect |
 | --- | --- | --- |
-| `.json` `.geojson` `.topojson` `.har` `.webmanifest` `.xcstrings` | Tree, Source | Expand typed values, copy a field path or locate a JSON syntax error. |
+| `.geojson` | Map, Tree, Source | Explore named points, lines, polygon outlines, multi-geometries and collections offline. Elevation data enables a linked route marker and profile. |
+| `.har` | Waterfall, Tree, Source | Compare start times, durations, methods and status codes for up to 1,000 requests. The waterfall omits credentials and query strings. The tree and source can still contain sensitive data. |
+| `.jsonl` `.ndjson` `.json5` `.jsonc` | Tree, Source | Browse newline-delimited records or JSON with comments and trailing commas. The json5 reader also accepts unquoted keys and single quotes. |
+| `.json` `.topojson` `.webmanifest` `.xcstrings` | Tree, Source | Expand typed values, copy a field path or locate a JSON syntax error. |
 | `.yaml` `.yml` | Text, Compose service summary for matching filenames | Inspect services in `compose.yaml` or `docker-compose.yml`. Validate, format, minify or convert JSON and YAML up to 4 MiB in UTF-8. YAML aliases are unsupported. |
 | `.csv` `.tsv` `.tab` `.psv` | Table, Source | Filter rows, inspect a column’s type, range, frequent values and histogram, copy visible values or export the full table as JSON. |
 | SQLite `.db` `.db3` `.sqlite` `.sqlite3` | Data, Schema | Browse columns, indexes and foreign keys in a read-only snapshot up to 64 MiB. The sample covers up to 200 tables, 100 rows and 40 columns per table. Changes still in a separate write-ahead log can be missing. |
 | `.parquet` | Data, Schema | Inspect column types and sample up to 100 rows with DuckDB. |
 | `.ipynb` | Notebook | Read headings, code cells and saved text without running cells or loading embedded content. |
+| `.gpx` `.kml` `.kmz` `.tcx` | Preview, Details, Source | Zoom into an offline route drawing with waypoint labels. Drag the elevation slider to follow the route and read altitude and distance. Green marks starts and waypoints, pink marks ends. Check distance, point count and altitude range. Routes with complete altitude data show elevation against distance, ascent and descent. Up to 100,000 points and 8 MiB of UTF-8 XML. KMZ reads `doc.kml` or the first KML file. |
 | `.plist` `.entitlements` `.stringsdict` | Formatted, Source | Browse a property tree and inspect the underlying text or binary bytes. |
 | `.npy` `.npz` | Formatted, Source | Check shape, data type and storage order. Sample up to 32 numeric values per array without executing object data. |
 | `.gguf` `.safetensors` | Formatted, Source | Inspect GGUF v2/v3 counts and leading scalar metadata or the Safetensors JSON header. Binary source shows up to 4 KiB in hex. |
@@ -306,10 +357,11 @@ These local readers require **Enhanced Previews** and handle up to 50 entries in
 | Animated `.gif` | Inline animation | Watch the animation in the preview window. |
 | `.svg` | Image, Source | Inspect XML, copy the SVG, export PNG or optimise files up to 4 MiB. |
 | `.psd` `.psb` `.kra` `.ora` | Composite image | View the flattened artwork stored in the file. PhotoCraft can also inspect supported layers. |
-| `.sketch` `.procreate` `.dwg` `.dwf` `.dwfx` | Embedded preview or archive listing where available | Check the saved thumbnail or browse a supported ZIP-based project. |
+| `.sketch` `.procreate` `.dwf` `.dwfx` | Embedded preview, Package Details, Browse Archive | Inspect the thumbnail and package contents. When present, Quick View lists Sketch pages and layer counts, Procreate layer records with opacity data, and DWF or DWFx sheets. |
+| `.dwg` | Embedded preview | Inspect the saved thumbnail when available. |
 | RAW `.arw` `.cr2` `.cr3` `.dng` `.nef` `.nrw` `.orf` `.pef` `.raf` `.raw` `.rw2` `.srw` `.x3f` | LightCraft rendering, Embedded, EXIF where available | Compare the developed photo with its embedded preview. Sigma X3F can also use its embedded JPEG. |
 | `.gpl` `.pal` `.ggr` | Palette or gradient | Inspect GIMP and JASC colours or a GIMP gradient. |
-| `.ttf` `.otf` `.ttc` `.otc` `.woff` `.woff2` | Font sample and characters | Type sample text, choose a face, copy its family name or confirm installation. Qt determines which fonts load. FontTools adds glyph and kerning data. |
+| `.ttf` `.otf` `.ttc` `.otc` `.woff` `.woff2` | Font sample and characters | Type sample text, choose a face, copy its family name or confirm installation. Qt determines which fonts load. FontTools adds glyph counts, kerning and variable axes. Choose an axis, change its value and press **Apply**. Fontconfig reports language coverage for the first face. |
 
 **Filmstrip** shows up to 25 nearby images. Change the preview background to check transparency, or rotate, flip, resize, convert or remove metadata on a copy.
 
@@ -322,9 +374,11 @@ These local readers require **Enhanced Previews** and handle up to 50 entries in
 | `.gv` `.dot` `.puml` `.plantuml` | Graphviz or PlantUML diagram | Follow relationships. A simplified diagram can stand in when PlantUML is unavailable. |
 | `.blend` `.blend1` `.fcstd` `.xcf` `.kdenlive` | Preview and project details | Check the available thumbnail and metadata for Blender, FreeCAD, GIMP or Kdenlive. |
 | `.kicad_pcb` `.kicad_sch` `.drawio` `.dio` | Diagram and details | Inspect a board, schematic or drawing with the project reader. |
-| `.obj` `.stl` | Rotatable model | Drag to rotate a mesh of up to 4,000 triangles. |
+| `.obj` `.stl` `.glb` `.gltf` `.fbx` `.3mf` | Rotatable model | Drag to rotate, scroll to zoom and toggle lighting. Assimp supplies the last four formats and diffuse material colours when available. Use self-contained files. The viewer shows up to 4,000 triangles without texture maps. |
 | `.musicxml` `.mxl` `.mscx` `.mscz` | Score thumbnail or pitches | Inspect MusicXML and MuseScore pitches by measure. |
 | `.aup` `.aup3` | Track regions or levels | AUP shows regions. AUP3 up to 128 MiB shows levels in stored block order, which can differ from the edited timeline. |
+
+Check **Settings** for available preview engines. The source installer adds the optional Python readers. Install the Assimp command-line tools and Fontconfig through your distribution for model imports and font languages.
 
 **Optional ArtCraft readers** can add Preview, Layers, Channels, Assets, Artboards and Properties when the project supplies them. These extensions need a compatible command-line reader for project inspection.
 
@@ -347,7 +401,7 @@ Project inputs and individual ArtCraft exports are limited to 60 MiB. Linked med
 | --- | --- | --- |
 | Video including `.mp4` `.mov` `.mkv` `.mk3d` `.webm` `.avi` `.m4v` | Play, Streams, Storyboard, Transcript | Hover over the timeline for a frame, select audio or subtitles, jump to a chapter, step through frames or inspect HDR details. Transcript uses available text subtitles. |
 | Audio including `.flac` `.mp3` `.wav` `.ogg` `.oga` `.opus` `.aac` `.aiff` `.m4a` `.mka` | Play, Streams, Spectrogram, Lyrics | Seek on the waveform, inspect tags and artwork or follow timed lyrics from tags or a matching `.lrc` file. |
-| Subtitles `.srt` `.vtt` `.ass` `.ssa` | Formatted, Source | Read start times, end times and dialogue for up to 5,000 cues. |
+| Subtitles `.srt` `.vtt` `.ass` `.ssa` | Formatted, Source | Scrub the timeline to select a cue or click a row to jump to its start. Inspect start times, end times and dialogue for up to 5,000 cues. |
 
 Loop playback, adjust speed or mute the player. FFmpeg adds conversions, tag editing, artwork export, audio extraction, frame capture and 1–15 second GIFs. Storyboard and Spectrogram cover the first ten minutes. Loudness, bitrate and scene analysis sample up to two minutes.
 

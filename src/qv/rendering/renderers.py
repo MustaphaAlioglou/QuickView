@@ -1117,7 +1117,7 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
     children is a list of nodes. The counts describe the whole document;
     the tree stops at max_nodes, and "truncated" says when it did.
     """
-    import json
+    from qv.documents import structured
 
     ext = name.lower().rsplit(".", 1)[-1]
     with _rewound(fd) as fh:
@@ -1134,7 +1134,7 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
     if text.startswith("\ufeff"):
         text = text[1:]
     try:
-        doc = json.loads(text)
+        doc = structured.load(text, ext)
     except ValueError as exc:
         return {"valid": False, "error": exc.msg if hasattr(exc, "msg") else str(exc),
                 "line": getattr(exc, "lineno", None),
@@ -1142,7 +1142,7 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
     except RecursionError:
         return {"valid": False, "error": "nested too deeply to read"}
 
-    return _value_tree(doc, max_nodes)
+    return structured.enhance(doc, ext, _value_tree(doc, max_nodes))
 
 
 def _value_tree(doc, max_nodes):
