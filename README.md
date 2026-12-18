@@ -4,6 +4,8 @@ A macOS **Quick Look**–style file previewer for KDE Plasma. Select a file in
 Dolphin, press **Space**, and a floating dark preview panel appears. Press
 Space again (or Esc) to dismiss it.
 
+[Try the interactive demo](https://deathrashed.github.io/QuickView/) — browse eight files and drag the divider to compare views.
+
 ![A PDF previewed by QuickView](docs/screenshots/pdf.png)
 
 <p align="center">
