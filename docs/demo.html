@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick View demo</title>
+<style>
+:root { color-scheme:dark; --amber:#feb802; --line:#414141; --soft:#bfbfbf; background:#171717; color:#fafafa; font:15px/1.5 system-ui,sans-serif }
+* { box-sizing:border-box }
+body { margin:0 }
+main { max-width:1160px; margin:auto; padding:clamp(16px,3vw,40px) }
+header, .controls, .labels, button { display:flex; align-items:center; gap:12px }
+header { margin-bottom:22px }
+header img { width:56px }
+h1 { font-size:clamp(26px,4vw,40px); line-height:1.1; letter-spacing:-.04em; margin:0 }
+h1 span, strong { color:var(--amber) }
+p { margin:4px 0 0; color:var(--soft) }
+.desk { display:grid; grid-template-columns:clamp(210px,24%,270px) minmax(0,1fr); gap:22px; align-items:start }
+aside { background:#242424; border:1px solid var(--line); border-radius:16px; padding:10px }
+h2 { margin:6px 10px 12px; text-transform:uppercase; font:600 12px system-ui; letter-spacing:.12em; color:var(--soft) }
+button { background:transparent; border:1px solid transparent; border-radius:9px; font:inherit; color:inherit; padding:10px; cursor:pointer; width:100%; text-align:left }
+button img { width:24px; height:24px; object-fit:contain }
+button:hover { background:#353535 }
+button[aria-pressed=true] { background:#43351a; border-color:#926e1c; color:#ffcf56 }
+button:focus-visible, input:focus-visible { outline:3px solid var(--amber); outline-offset:2px }
+.controls { margin-top:12px; border-top:1px solid var(--line); padding:14px 6px 5px; font-size:13px; justify-content:space-between }
+#space { background:var(--amber); color:#171717; justify-content:center; font-weight:700; width:46%; padding:7px; box-shadow:0 3px #a87700 }
+#space:active { transform:translateY(2px); box-shadow:none }
+figure { margin:0; min-width:0 }
+.labels { justify-content:space-between; font-size:14px; margin:0 0 10px; color:var(--soft) }
+.pane { position:relative; isolation:isolate; border-radius:12px; box-shadow:0 0 0 1px var(--line),0 14px 28px #0003; overflow:hidden; background:#202020 }
+.pane img { display:block; width:100%; pointer-events:none; user-select:none }
+.pane img+img { position:absolute; inset:0; clip-path:inset(0 calc(100% - var(--split)) 0 0) }
+input { appearance:none; position:absolute; inset:0; margin:0; width:100%; height:100%; background:transparent; cursor:ew-resize; touch-action:pan-y }
+input:focus-visible { outline-offset:-3px }
+input::-webkit-slider-thumb { appearance:none; width:2px; height:44px; background:transparent }
+input::-moz-range-thumb { width:2px; height:44px; background:transparent; border:0 }
+input::-moz-range-track { background:transparent }
+.grip { position:absolute; top:0; bottom:0; left:var(--split); width:2px; background:var(--amber); pointer-events:none; transform:translateX(-50%) }
+.grip::after { content:'‹ ›'; position:absolute; white-space:pre; left:50%; top:50%; transform:translate(-50%,-50%); width:40px; line-height:40px; background:var(--amber); color:#171717; font-size:22px; font-weight:700; text-align:center; border-radius:50%; box-shadow:0 2px 12px #0008 }
+figcaption { margin-top:16px; color:var(--soft); font-size:14px }
+#closed { text-align:center; padding:18% 0; border:1px dashed var(--line); border-radius:12px }
+#closed img { width:88px; display:block; margin:0 auto 16px }
+[hidden] { display:none!important }
+@media(max-width:680px){
+  .desk { grid-template-columns:minmax(0,1fr); gap:18px }
+  header { margin-bottom:16px } header img { width:42px } p { font-size:13px }
+  nav { display:flex; overflow-x:auto; gap:5px; padding:5px; scroll-padding:5px }
+  nav button { width:auto; flex:none; font-size:14px; padding:7px }
+  .controls { padding:9px 5px 3px; margin-top:4px } #space { width:110px } h2 { margin-bottom:4px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="../resources/icons/quickview.png" alt="">
+    <div><h1>Quick View<span>.</span></h1><p>Choose a file. Drag the amber divider to compare two views.</p></div>
+  </header>
+  <div class="desk">
+    <aside>
+      <h2>Sample files</h2>
+      <nav aria-label="Sample files"></nav>
+      <div class="controls"><span>↑ ↓ Browse files</span><button id="space" aria-controls="preview" aria-expanded="true" aria-keyshortcuts="Space">Space</button></div>
+    </aside>
+    <figure id="preview">
+      <div class="labels"><span id="left"></span><strong id="right"></strong></div>
+      <div class="pane">
+        <div id="photos"></div>
+        <input type="range" min="0" max="100" value="36" aria-label="Compare views">
+        <span class="grip" aria-hidden="true"></span>
+      </div>
+      <figcaption aria-live="polite"></figcaption>
+    </figure>
+    <div id="closed" hidden><img src="../resources/icons/quickview.png" alt=""><strong></strong><p>Press Space to preview this file.</p></div>
+  </div>
+</main>
+<!-- Each pair comes from the same file and window size. The range owns dragging and keyboard input. -->
+<div id="samples" hidden>
+  <div data-name="plugins.md" data-note="Compare the Markdown source with the formatted guide, code block and heading outline.">
+    <img src="../resources/icons/peek/documents.png" alt="">
+    <img src="../resources/documentation/screenshots/markdown.png" alt="Formatted">
+    <img src="../resources/documentation/screenshots/markdown-source.png" alt="Source">
+  </div>
+  <div data-name="hero.svg" data-note="Reveal the artwork behind the SVG markup in the Quick View README.">
+    <img src="../resources/icons/peek/images.png" alt="">
+    <img src="../resources/documentation/screenshots/hero-image.png" alt="Image">
+    <img src="../resources/documentation/screenshots/hero-source.png" alt="Source">
+  </div>
+  <div data-name="scratchpad.py" data-note="See the same Python file in the inline editor and the highlighted preview with its symbol outline.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img src="../resources/documentation/screenshots/python.png" alt="Formatted">
+    <img src="../resources/documentation/screenshots/inline.png" alt="Edit Inline">
+  </div>
+  <div data-name="complete.oga" data-note="Compare the playback controls and waveform with the frequencies in a desktop notification sound.">
+    <img src="../resources/icons/peek/media.png" alt="">
+    <img src="../resources/documentation/screenshots/spectrum.png" alt="Spectrogram">
+    <img src="../resources/documentation/screenshots/audio.png" alt="Play">
+  </div>
+  <div data-name="quickview.png" data-note="The owl icon, its dimensions and the palette sampled from its pixels.">
+    <img src="../resources/icons/peek/images.png" alt="">
+    <img src="../resources/documentation/screenshots/owl.png" alt="Image">
+  </div>
+  <div data-name="metadata.json" data-note="The Plasma widget manifest expanded into a tree of typed values.">
+    <img src="../resources/icons/peek/code.png" alt="">
+    <img src="../resources/documentation/screenshots/json.png" alt="Tree">
+  </div>
+  <div data-name="quickview-icons.zip" data-note="The icon archive with two folders open and compression savings for each entry.">
+    <img src="../resources/icons/peek/folders.png" alt="">
+    <img src="../resources/documentation/screenshots/archive-icons.png" alt="Tree">
+  </div>
+  <div data-name="gupload" data-note="A project folder with a breakdown of storage by type, largest files and recent changes.">
+    <img src="../resources/icons/peek/folders.png" alt="">
+    <img src="../resources/documentation/screenshots/folder-tree.png" alt="Tree">
+  </div>
+</div>
+<script>
+const find = selector => document.querySelector(selector);
+const range = find('input');
+const preview = find('figure');
+const space = find('#space');
+const files = Array.from(find('#samples').children, entry => {
+  const [icon, right, left] = entry.children;
+  const button = document.createElement('button');
+  button.append(icon, entry.dataset.name);
+  find('nav').append(button);
+  return {button, right, left, ...entry.dataset};
+});
+let selected = 0;
+function split() {
+  const {left, right} = files[selected];
+  find('.pane').style.setProperty('--split', range.value + '%');
+  range.setAttribute('aria-valuetext', `${range.value}% ${left.alt}, ${100-range.value}% ${right.alt}`);
+}
+function select(index) {
+  selected = index;
+  const {name, note, left, right, button} = files[index];
+  files.forEach(file => file.button.setAttribute('aria-pressed', file.button === button));
+  find('#closed strong').textContent = name;
+  find('#photos').replaceChildren(...(left ? [right, left] : [right]));
+  find('#left').textContent = left?.alt ?? name;
+  find('#right').textContent = right.alt;
+  find('figcaption').textContent = `${name} — ${note}`;
+  range.hidden = find('.grip').hidden = !left;
+  if (left) {
+    range.value = 36;
+    range.setAttribute('aria-label', `${name}: ${left.alt} or ${right.alt}`);
+    split();
+  }
+}
+function openPreview(open) {
+  if (!open && document.activeElement === range) files[selected].button.focus();
+  preview.hidden = !open;
+  find('#closed').hidden = open;
+  space.setAttribute('aria-expanded', open);
+  space.setAttribute('aria-label', `Space: ${open ? 'close' : 'open'} preview`);
+}
+files.forEach(({button}, index) => button.onclick = () => { select(index); openPreview(true); });
+range.oninput = split;
+space.onclick = () => openPreview(preview.hidden);
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === ' ' || event.key === 'Escape') {
+    event.preventDefault();
+    if (!event.repeat) openPreview(event.key === ' ' && preview.hidden);
+  } else if (event.target !== range && ['ArrowDown','ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    select((selected + (event.key === 'ArrowDown' ? 1 : -1) + files.length) % files.length);
+    files[selected].button.focus();
+  }
+});
+select(0);
+openPreview(true);
+</script>
+</body>
+</html>

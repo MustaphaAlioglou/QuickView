@@ -1,11 +1,16 @@
-.PHONY: help check test
+.PHONY: help check test verify
 
 help:
 	@echo 'make check   Parse shell scripts, build the Rust client and compile Python sources'
 	@echo 'make test    Run the offscreen test suite using .venv'
 
+	@echo 'make verify  Run check and the full suite, then list manual checks'
+
+verify: check test
+	@echo 'Skipped integrations are unverified. Wayland focus, shortcuts and Orca still need desktop checks: docs/runbooks/regression.md'
+
 check:
-	@status=0; for script in install.sh uninstall.sh bin/quickview; do \
+	@status=0; for script in install.sh uninstall.sh bin/quickview packaging/*.sh packaging/*/*.sh; do \
 		bash -n "$$script" || { echo "::error file=$$script::bash -n failed"; status=1; }; \
 	done; exit "$$status"
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \

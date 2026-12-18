@@ -7,6 +7,10 @@ __pycache__/
 # Compiled fast-path client, built by install.sh from client.rs
 bin/quickview-client
 
+# Local architecture graph and release builds
+/.ua/
+/dist/
+
 # Working notes, not part of the published project
 code-review-*.md
 macos-parity-*.md

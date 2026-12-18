@@ -1,21 +1,45 @@
 """Inline editing with a persistent, automatically saved draft."""
+import os
 from pathlib import Path
+import stat
 from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFileDialog, QPushButton
+from PySide6.QtWidgets import QPushButton
 
 from qv.desktop.integrations import data_home
 from qv.preview.inline_edit import InlineEditor
 
 
-def _write(path: Path, data: bytes) -> None:
+CONFLICT = 'Draft changed elsewhere. Copy your edits before reloading.'
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError('The draft is not a regular file.')
+            return source.read()
+    except FileNotFoundError:
+        return None
+
+
+def _write(path: Path, data: bytes, expected: bytes | None) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The sibling temp file is private (0600) even before atomic replacement.
     with NamedTemporaryFile(dir=path.parent, delete=False) as output:
         temp = Path(output.name)
         try:
             output.write(data)
             output.close()
+            if expected is None:
+                try:
+                    os.link(temp, path)
+                except FileExistsError as exc:
+                    raise ValueError(CONFLICT) from exc
+                return
+            if _read(path) != expected:
+                raise ValueError(CONFLICT)
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
@@ -25,17 +49,37 @@ def draft_path():
     return data_home() / 'quickview/scratchpad.txt'
 
 
-def read_draft():
-    text = draft_path().read_text(encoding='utf-8')
+def _text(data):
+    text = (data or b'').decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
     if '\0' in text:
         raise ValueError('The draft contains binary data.')
     return text
 
 
-def save_draft(data):
-    path = draft_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _write(path, data)
+def _snapshot(pad):
+    if pad is None:
+        baseline = _read(draft_path())
+        return _text(baseline), baseline
+    if pad.editor.isReadOnly():
+        raise ValueError('Cannot read scratchpad')
+    return pad._bytes().decode('utf-8'), pad._baseline
+
+
+def read_draft(pad=None):
+    return _snapshot(pad)[0]
+
+
+def save_draft(previous, text, pad=None):
+    current, baseline = _snapshot(pad)
+    if current != previous and current != text:
+        raise ValueError(CONFLICT)
+    data = text.encode('utf-8')
+    _write(pad.path if pad else draft_path(), data, baseline)
+    if pad:
+        # Don't discard pending editor changes until the panel write succeeds.
+        if current != text:
+            pad.editor.setPlainText(text)
+        pad._saved(data)
 
 
 class Scratchpad(InlineEditor):
@@ -50,10 +94,9 @@ class Scratchpad(InlineEditor):
         self._timer.timeout.connect(self.flush)
         self._dirty = False
         try:
-            self.editor.setPlainText(read_draft())
-            self._status.setText('Draft saved')
-        except FileNotFoundError:
-            self._status.setText('Draft saves automatically')
+            self._baseline = _read(path)
+            self.editor.setPlainText(_text(self._baseline))
+            self._status.setText('Draft saves automatically' if self._baseline is None else 'Draft saved')
         except (OSError, ValueError) as error:
             self.editor.setReadOnly(True)
             for button in self.findChildren(QPushButton):
@@ -74,17 +117,15 @@ class Scratchpad(InlineEditor):
     def save_as(self):
         if self.editor.isReadOnly():
             return
-        name, _ = QFileDialog.getSaveFileName(
-            self, 'Save a copy', str(Path.home() / 'Scratchpad.txt'), 'Text files (*.txt);;All files (*)')
-        if not name:
-            return
-        path = Path(name)
+        from qv.preview.file_tools import choose_copy
+
         try:
-            _write(path, self._bytes())
+            path = choose_copy(self, 'Save As', Path.home() / 'Scratchpad.txt', self._bytes())
         except (OSError, UnicodeError) as exc:
             self._status.setText(f'Copy not saved: {exc}')
             return
-        self._status.setText(f'Copy saved to {path.name}')
+        if path:
+            self._status.setText(f'Copy saved to {Path(path).name}')
 
     def _changed(self, position, removed, added):
         if not (removed or added):
@@ -98,13 +139,19 @@ class Scratchpad(InlineEditor):
             return True
         self._timer.stop()
         try:
-            save_draft(self._bytes())
-        except (OSError, UnicodeError) as exc:
+            data = self._bytes()
+            _write(self.path, data, self._baseline)
+        except (OSError, ValueError) as exc:
             self._status.setText(f'Draft not saved. Ctrl+S to retry. {exc}')
             return False
+        self._saved(data)
+        return True
+
+    def _saved(self, data):
+        self._timer.stop()
+        self._baseline = data
         self._dirty = False
         self.editor.document().setModified(False)
         self._status.setText('Draft saved')
-        return True
 
     save = confirm_close = flush

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 138" width="880" height="138" role="img" aria-labelledby="title desc">
+  <title id="title">Two views of plugins.md</title>
+  <desc id="desc">Ctrl+U switches from the rendered Preview Plugins heading to the same line with its Markdown hash.</desc>
+  <style>
+    text { font-family: 'DejaVu Sans', sans-serif; fill: #ebebeb }
+    .label { font-size: 19px; fill: #feb802 }
+    #keys { animation: press 3.2s ease-in-out }
+    #hash { animation: mark 3.2s ease-out }
+    @keyframes press { 0%,25%,48%,100% { transform:translateY(0) } 33%,40% { transform:translateY(5px) } }
+    @keyframes mark { 0%,36% { opacity:.2 } 53%,100% { opacity:1 } }
+    @media (prefers-reduced-motion: reduce) { #keys, #hash { animation:none } }
+  </style>
+  <rect width="880" height="138" rx="18" fill="#1c1c1c"/>
+  <path d="M440 0v138" stroke="#3b3b3b" stroke-width="2"/>
+  <text x="28" y="41" class="label">Formatted</text>
+  <text x="28" y="95" font-size="35" font-weight="bold">Preview Plugins</text>
+  <rect x="377" y="48" width="126" height="53" rx="12" fill="#925e00"/>
+  <g id="keys">
+    <rect x="377" y="42" width="126" height="53" rx="12" fill="#feb802"/>
+    <text x="440" y="77" font-size="24" font-weight="bold" text-anchor="middle" style="fill:#1c1c1c">Ctrl+U</text>
+  </g>
+  <text x="540" y="41" class="label">Source</text>
+  <text x="540" y="94" font-size="28" style="font-family:'DejaVu Sans Mono',monospace"><tspan id="hash" fill="#feb802">#</tspan> Preview Plugins</text>
+</svg>

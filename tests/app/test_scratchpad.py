@@ -18,8 +18,12 @@ _app = QApplication.instance() or QApplication([])
 
 class ScratchpadTests(unittest.TestCase):
     def setUp(self):
-        home = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, HOME=home, XDG_DATA_HOME=home + '/data'))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = directory.name
+        environment = patch.dict(os.environ, HOME=home, XDG_DATA_HOME=home + '/data')
+        environment.start()
+        self.addCleanup(environment.stop)
         self.draft = Path(home) / 'data/quickview/scratchpad.txt'
 
     def pad(self):
@@ -52,13 +56,70 @@ class ScratchpadTests(unittest.TestCase):
         window.close()
         self.assertEqual(self.draft.read_text(), 'changed preview this note')
 
-    def test_panel_and_window_share_the_draft_without_overwriting_newer_edits(self):
+    def panel(self):
         from qv.desktop.widget import Panel
 
         viewer = QuickView()
         self.addCleanup(viewer.deleteLater)
         self.addCleanup(viewer.pool.shutdown)
-        panel = Panel(viewer)
+        return Panel(viewer)
+
+    def test_panel_without_editor_rejects_changed_disk_and_accepts_repeated_save(self):
+        panel = self.panel()
+        self.assertEqual(panel.writeDraft('', 'first'), '')
+        self.draft.write_text('external')
+        self.assertIn('changed', panel.writeDraft('first', 'second'))
+        self.assertEqual(self.draft.read_text(), 'external')
+        self.assertEqual(panel.writeDraft('first', 'external'), '')
+
+    def test_first_save_cannot_overwrite_another_writer_at_publication(self):
+        pad = self.pad()
+        pad.editor.setPlainText('pending')
+
+        def race(publish):
+            def collide(source, target):
+                self.draft.write_text('external')
+                publish(source, target)
+            return collide
+
+        with patch.object(os, 'replace', race(os.replace)), patch.object(os, 'link', race(os.link)):
+            self.assertFalse(pad.flush())
+        self.assertEqual(self.draft.read_text(), 'external')
+        self.assertEqual(pad.editor.toPlainText(), 'pending')
+
+    def test_first_save_does_not_replace_a_new_dangling_link(self):
+        pad = self.pad()
+        pad.editor.setPlainText('pending')
+        self.draft.parent.mkdir(parents=True)
+        self.draft.symlink_to('missing')
+        self.assertFalse(pad.flush())
+        self.assertTrue(self.draft.is_symlink())
+        self.draft.unlink()
+        self.assertTrue(pad.flush())
+        self.assertEqual(self.draft.read_text(), 'pending')
+
+    def test_panel_rejects_stale_disk_even_when_editor_matches_and_retries_after_restore(self):
+        panel = self.panel()
+        self.assertEqual(panel.writeDraft('', 'original'), '')
+        panel.openScratchpad()
+        self.addCleanup(panel.viewer.scratchpad.close)
+        editor = panel.viewer.scratchpad._editor.editor
+        editor.setPlainText('pending')
+        self.assertEqual(panel.load(), ['', 'pending'])
+        self.draft.write_text('external')
+        self.assertIn('changed', panel.writeDraft('pending', 'panel'))
+        self.assertEqual(self.draft.read_text(), 'external')
+        self.assertEqual(editor.toPlainText(), 'pending')
+        self.draft.write_text('original')
+        self.assertEqual(panel.writeDraft('pending', 'panel'), '')
+        editor.setPlainText('next')
+        panel.viewer.scratchpad.close()
+        self.assertIsNone(panel.viewer.scratchpad)
+        self.assertEqual(self.draft.read_text(), 'next')
+
+    def test_panel_and_window_share_the_draft_without_overwriting_newer_edits(self):
+        panel = self.panel()
+        viewer = panel.viewer
         self.assertEqual(panel.readDraft(), '')
         self.assertEqual(panel.writeDraft('', 'one\n猫'), '')
         self.assertEqual(self.draft.read_text(), 'one\n猫')
@@ -102,6 +163,24 @@ class ScratchpadTests(unittest.TestCase):
         self.assertTrue(pad.close())
         self.assertEqual(self.draft.read_bytes(), b'old\0note')
 
+    def test_external_change_blocks_autosave_preview_and_close_until_restored(self):
+        pad = self.pad()
+        pad.editor.setPlainText('original')
+        self.assertTrue(pad.flush())
+        pad.editor.setPlainText('pending')
+        self.draft.write_text('external')
+        QTest.qWait(800)
+        self.assertEqual(self.draft.read_text(), 'external')
+        self.assertIn('changed', pad.findChild(QLabel).text())
+        self.draft.unlink()
+        pad.preview()
+        self.assertFalse(pad.close())
+        self.assertFalse(self.draft.exists())
+        self.assertEqual(pad.editor.toPlainText(), 'pending')
+        self.draft.write_text('original')
+        self.assertTrue(pad.close())
+        self.assertEqual(self.draft.read_text(), 'pending')
+
     def test_failed_replace_preserves_previous_draft_and_refuses_close_until_retry(self):
         pad = self.pad()
         pad.show()
@@ -142,6 +221,23 @@ class ScratchpadTests(unittest.TestCase):
         self.assertEqual(self.draft.read_text(), 'first second')
         pad.show()
         self.assertTrue(pad.editor.document().isUndoAvailable())
+
+    def test_save_as_preserves_a_file_created_during_publish(self):
+        pad = self.pad()
+        pad.editor.setPlainText('pending')
+        target = Path.home() / 'notes.txt'
+        link = os.link
+
+        def collide(source, destination):
+            target.write_text('other')
+            link(source, destination)
+
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), '')), \
+                patch.object(os, 'link', collide):
+            pad.save_as()
+        self.assertEqual(target.read_text(), 'other')
+        self.assertIn('Copy not saved', pad.findChild(QLabel).text())
+        self.assertEqual(pad.editor.toPlainText(), 'pending')
 
     def test_save_as_exports_a_snapshot_and_does_not_redirect_future_saves(self):
         pad = self.pad()

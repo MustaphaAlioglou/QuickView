@@ -608,8 +608,7 @@ class PreviewRequest:
         self.current = None
         self._discard = None
 
-    def detach(self):
-        """Release ownership without cancelling an in-flight image cache encode."""
+    def _release(self):
         self.current = None
         self._discard = None
 
@@ -617,8 +616,45 @@ class PreviewRequest:
         task = self.current
         if task is not None:
             self._discard()
-            self.detach()
+            self._release()
             task.cancel()
+
+    def start_image(self, path, request, cache_key, on_image, on_failure):
+        """Show raw pixels immediately, then let only the cache outlive the view."""
+        frames = 0
+        blob = None
+
+        def frame(data):
+            nonlocal frames, blob, on_image, on_failure
+            frames += 1
+            if frames == 2:
+                blob = data
+            if frames != 1:
+                return
+            header = self.current.header
+            image = image_from_raw(data, header)
+            if image.isNull():
+                return  # done reports the failure
+            # Painting can clear the panel or start a replacement request.
+            log.debug("rendered: %s", path)
+            display = on_image
+            on_image = on_failure = None
+            self._release()
+            display(image, header.get("orig"))
+
+        def done(ok, error):
+            if on_failure is not None:
+                log.warning("render failed: %s (%s)", path, error[:500])
+                on_failure()
+            elif cache_key is not None:
+                # Even a truncated stream can have a valid image signature.
+                if ok and blob and is_cache_blob(blob):
+                    cache_write(cache_key, blob)
+                else:
+                    log.warning("not cached: %s (ok=%s frames=%d error=%s)",
+                                path, ok, frames, error[:200])
+
+        self.start(path, request, frame, done)
 
     def start(self, path, request, on_frame, on_done=None):
         self.cancel()
@@ -636,7 +672,7 @@ class PreviewRequest:
 
         def done(ok, error):
             if self._discard is discard:
-                self.detach()
+                self._release()
                 if not ok and not self.optional and not request.get("hover"):
                     self.window._preview_error = str(error)[:500]
             callback = on_done
@@ -1800,50 +1836,8 @@ class QuickView(QWidget):
         # freeze the event loop — keys, the close button and the daemon socket
         # stay live while the worker works.
         self.show_message("Loading preview…")
-        # Frame 0 is raw pixels to show, frame 1 the encoded copy to cache
-        # — see the worker's module docstring.
-        got = {"frames": [], "shown": False}
 
-        def on_frame(data: bytes):
-            got["frames"].append(data)
-            if len(got["frames"]) != 1:
-                return  # frame 2 is the cache copy; on_done deals with it
-            job = self._render_job
-            # Painted here rather than in on_done: the pixels are complete
-            # the moment they land, and waiting for the worker's cache copy
-            # would put that encode back in front of the user.
-            img = image_from_raw(data, job.header)
-            if img.isNull():
-                return  # on_done reports it
-            got["shown"] = True
-            log.debug("rendered: %s", path)
-            # Display clears the panel. Only the cache frame remains.
-            self.render_request.detach()
-            self._show_decoded(path, key, img, job.header.get("orig"))
-
-        def on_done(ok: bool, error: str):
-            frames = got["frames"]
-            if got["shown"]:
-                # Not gated on the job still being current: the cache is
-                # keyed by path and size, so a frame that lands after the
-                # user has moved on is still the right answer for this file.
-                # Persisted only once the full stream arrives — a truncated
-                # blob behind a valid magic must not become a sticky cache
-                # entry. A worker that died after the pixels but before the
-                # encode leaves the image on screen and nothing cached.
-                if temporary:
-                    return
-                if ok and len(frames) > 1 and is_cache_blob(frames[1]):
-                    cache_write(key, frames[1])
-                else:
-                    # The image is on screen either way; say so, or a cache
-                    # that silently never fills looks like a fast renderer.
-                    log.warning(
-                        "not cached: %s (ok=%s frames=%d error=%s)",
-                        path, ok, len(frames), error[:200],
-                    )
-                return
-            log.warning("render failed: %s (%s)", path, error[:500])
+        def fallback():
             self.clear_content()
             if self.current_kind == "svg":
                 self.show_text(path, warning=("Could not render this SVG.", "Showing source"))
@@ -1853,10 +1847,11 @@ class QuickView(QWidget):
             else:
                 self.show_fallback(path, self.mime_db.mimeTypeForFile(path).name())
 
-        self.render_request.start(
-            path,
-            {"op": "image", "max_w": max_w, "max_h": max_h},
-            on_frame, on_done,
+        self.render_request.start_image(
+            path, {"op": "image", "max_w": max_w, "max_h": max_h},
+            cache_key=None if temporary else key,
+            on_image=lambda image, dims: self._show_decoded(path, key, image, dims),
+            on_failure=fallback,
         )
 
     def _show_decoded(self, path: str, key: str, img: QImage, dims: str = ""):

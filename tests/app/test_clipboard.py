@@ -1,4 +1,5 @@
 """One-shot clipboard previews, using only synthetic clipboard data."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import tempfile
@@ -19,14 +20,16 @@ _app = QApplication.instance() or QApplication([])
 
 class ClipboardPreview(unittest.TestCase):
     def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
         self.viewer = QuickView()
         self.addCleanup(self.viewer.deleteLater)
         self.addCleanup(self.viewer.pool.shutdown)
         self.viewer.show_files = Mock()
         self.data = QMimeData()
-        self.clipboard = self.enterContext(patch.object(QApplication, 'clipboard'))
+        self.clipboard = self.stack.enter_context(patch.object(QApplication, 'clipboard'))
         self.clipboard.return_value.mimeData.return_value = self.data
-        self.enterContext(patch.object(QApplication, 'platformName', return_value='offscreen'))
+        self.stack.enter_context(patch.object(QApplication, 'platformName', return_value='offscreen'))
 
     def tearDown(self):
         window = getattr(self.viewer, 'clipboard_window', None)
@@ -42,7 +45,7 @@ class ClipboardPreview(unittest.TestCase):
         self.fail('Clipboard preview did not render')
 
     def test_only_existing_local_files_are_forwarded_in_copy_order(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         first, second = root / 'two words.txt', root / 'a.txt'
         first.touch()
         second.touch()
@@ -78,7 +81,7 @@ class ClipboardPreview(unittest.TestCase):
         actions = dict(item for group in window._file_actions(window.current_path) for item in group)
         actions['Edit Inline']()
         window._editor.editor.insertPlainText('edited ')
-        target = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'saved.txt'
+        target = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / 'saved.txt'
         with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), '')):
             window._editor.save()
         self.assertEqual(target.read_text(), 'edited ' + text)

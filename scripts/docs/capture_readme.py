@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
@@ -20,32 +21,84 @@ def main(directory):
     screen.write_text(json.dumps({"screens": [{"name": "README", "width": 1440, "height": 960,
                                               "logicalDpi": 96, "devicePixelRatio": 1}]}))
     os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={screen}"
+    os.environ.pop('QUICKVIEW_ALLOW_UNSANDBOXED', None)
+    from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtTest import QTest
     from qv.app import window as q
     from qv.app.settings import Settings
 
     app = q.QApplication([])
     q.QIcon.setThemeName("Papirus-Dark")
-    q.apply_settings({**q.SETTINGS, "close_on_blur": "off"})
+    q.apply_settings({**q.SETTINGS, "close_on_blur": "off", "media_autoplay": "off",
+                      "book_theme": "dark"})
     window = q.QuickView()
-    source = directory / "Twilight.svg"
-    shutil.copy(ARTWORK / "illustrations" / source.name, source)
+    # Keep local checkout paths out of the captured sidebars.
+    def copy(relative):
+        return shutil.copy(ROOT / relative, directory)
+
+    source = copy('resources/documentation/illustrations/hero.svg')
+    guide = copy('docs/guides/plugins.md')
+    index = copy('docs/README.md')
+    code = copy('src/qv/app/scratchpad.py')
+    metadata = copy('resources/plasma/metadata.json')
+    archive = directory / 'QuickView.zip'
+    subprocess.run(['git', 'archive', '--format=zip', '-o', str(archive), 'HEAD'],
+                   cwd=ROOT, check=True)
+    pdf = Path('/usr/share/doc/pigz/pigz.pdf')
+    audio = Path('/usr/share/sounds/freedesktop/stereo/complete.oga')
+
+    def capture(name, ready, viewer=window):
+        for _ in range(500):
+            QTest.qWait(20)
+            if ready():
+                QTest.qWait(300)
+                if not viewer.panel.grab().save(str(HERE / f'{name}.png')):
+                    raise OSError(name)
+                return
+        raise RuntimeError(f'No {name} preview')
+
+    def page_ready():
+        return window._pdf_labels and not window._pdf_labels[0].pixmap().isNull()
+
     try:
         window.show_files([str(source)])
-        for name, ready in (("twilight", lambda: window._shell and window._shell.findChild(q.views.ImageView)),
-                            ("source", lambda: window._code_view)):
-            if name == "source":
-                window.toggle_mode()
-            for _ in range(500):
-                QTest.qWait(20)
-                if ready():
-                    break
-            else:
-                raise RuntimeError(f"No {name} preview")
-            QTest.qWait(300)
-            if not window.panel.grab().save(str(HERE / f"{name}.png")):
-                raise OSError(name)
+        capture('hero-image', lambda: window._shell and window._shell.findChild(q.views.ImageView))
+        window.toggle_mode()
+        capture('hero-source', lambda: window._code_view)
         window.dismiss()
+        for path, name in ((index, 'table'), (guide, 'markdown')):
+            window.show_files([str(path)])
+            capture(name, lambda: (view := window.panel.findChild(QWebEngineView))
+                    and view.page().contentsSize().height() > 0)
+            if path == guide:
+                window.toggle_mode()
+                capture('markdown-source', lambda: window._code_view)
+            window.dismiss()
+        window.show_files([str(code)])
+        capture('python', lambda: window._code_view)
+        window._edit_inline()
+        capture('inline', lambda: window._editor)
+        window.dismiss()
+        for path, name, ready in (
+            (metadata, 'json', lambda: getattr(window, '_json_tree', None)),
+            (pdf, 'pdf', page_ready),
+            (archive, 'archive', lambda: window._archive_tree),
+        ):
+            window.show_files([str(path)])
+            capture(name, ready)
+            window.dismiss()
+        window.show_files([str(audio)])
+        capture('audio', lambda: window._media_controls and window._media_controls['info'])
+        window._shell.activate_mode('Spectrogram')
+        capture('spectrum', lambda: any(window._media_stack.currentWidget().frames))
+        window.dismiss()
+        window.open_scratchpad()
+        pad = window.scratchpad
+        try:
+            pad._editor.editor.insertPlainText((ROOT / 'docs/architecture/glossary.md').read_text())
+            capture('scratchpad', lambda: pad._editor.path.exists(), pad)
+        finally:
+            pad.close()
         dialog = Settings()
         dialog.show()
         dialog.nav.setCurrentItem(dialog.nav.findItems("Code", q.Qt.MatchExactly)[0])

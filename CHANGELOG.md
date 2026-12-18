@@ -7,8 +7,17 @@ project has no version tags yet, so entries are dated.
 
 ## Unreleased
 
+### Fixed
+
+- Scratchpad **Save As** requires a new filename. If a file appears while the
+  picker is open, Quick View leaves it alone. The editor and Plasma widget
+  also check for changes to the saved draft before writing pending edits.
+- Clipboard and Scratchpad tests now run on Python 3.10.
+
 ### Changed
 
+- Image requests now release the display callbacks as soon as the image
+  appears. A complete cache entry can still finish after navigation.
 - Application code now lives in `src/`, with feature modules in `src/qv/`.
   Icons and desktop templates live in `resources/`. The installer and
   `bin/quickview` still work from their original paths.
@@ -22,6 +31,8 @@ project has no version tags yet, so entries are dated.
 
 ### Added
 
+- Build scripts for RPM, DEB, Arch Linux, Flatpak and AppImage packages, plus
+  an installer that verifies checksums for the three native formats.
 - **Inline editing** of supported text files, with Save and Save As.
 - **Preview plugins** that map a file extension to an existing reader. See
   `docs/guides/plugins.md`.

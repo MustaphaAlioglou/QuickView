@@ -17,14 +17,7 @@ class Panel(QObject):
         return window._editor if window else None
 
     def readDraft(self):
-        if editor := self._editor():
-            if editor.editor.isReadOnly():
-                raise ValueError('Cannot read scratchpad')
-            return editor.editor.document().toRawText().replace('\u2029', '\n')
-        try:
-            return read_draft()
-        except FileNotFoundError:
-            return ''
+        return read_draft(self._editor())
 
     @Slot(result='QStringList')
     def load(self):
@@ -36,16 +29,7 @@ class Panel(QObject):
     @Slot(str, str, result=str)
     def writeDraft(self, previous, text):
         try:
-            current = self.readDraft()
-            if current != previous and current != text:
-                return 'Draft changed elsewhere. Copy your edits before reloading.'
-            if editor := self._editor():
-                if current != text:
-                    editor.editor.setPlainText(text)
-                if not editor.flush():
-                    return 'Draft not saved. Retry or open Scratchpad.'
-            else:
-                save_draft(text.encode('utf-8'))
+            save_draft(previous, text, self._editor())
         except (OSError, ValueError) as exc:
             return str(exc)
         return ''

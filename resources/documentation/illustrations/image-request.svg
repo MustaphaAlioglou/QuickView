@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="258" viewBox="0 0 880 258" role="img" aria-labelledby="title desc">
+  <title id="title">Two routes to an image preview</title>
+  <desc id="desc">On a cache hit the viewer reuses a saved image. On a miss an isolated worker returns pixels to the window. A cache copy can finish later.</desc>
+  <style>
+    text { font-family:'DejaVu Sans',sans-serif; font-size:24px; fill:#ebebeb; text-anchor:middle }
+    .caption { fill:#feb802; font-size:20px }
+    .rail { fill:none; stroke:#606060; stroke-width:3 }
+    .step { fill:none; stroke:#feb802; stroke-width:5; stroke-linecap:round; stroke-dasharray:16 600; stroke-dashoffset:16; animation: pass 1.6s ease-in-out }
+    #cold { animation-delay:1.7s }
+    @keyframes pass { from { stroke-dashoffset:16 } to { stroke-dashoffset:-580 } }
+    @media (prefers-reduced-motion: reduce) { .step { animation:none } }
+  </style>
+  <rect width="880" height="258" rx="18" fill="#1c1c1c"/>
+  <path class="rail" d="M193 129 C264 129 230 62 302 62 H578 C650 62 616 129 687 129 M193 129 C264 129 230 196 302 196 H578 C650 196 616 129 687 129"/>
+  <path class="step" d="M193 129 C264 129 230 62 302 62 H578 C650 62 616 129 687 129"/>
+  <path class="step" id="cold" d="M193 129 C264 129 230 196 302 196 H578 C650 196 616 129 687 129"/>
+  <path d="M676 119l12 10-12 10" fill="none" stroke="#feb802" stroke-width="4"/>
+  <g fill="#292929" stroke="#606060" stroke-width="2">
+    <rect x="296" y="19" width="288" height="86" rx="14"/>
+    <rect x="296" y="153" width="288" height="86" rx="14" stroke-dasharray="7 5"/>
+    <rect x="712" y="74" width="126" height="83" rx="10"/>
+  </g>
+  <g fill="none" stroke="#feb802" stroke-width="4" stroke-linejoin="round">
+    <path d="M70 79h29l18 18h31v56H70z"/>
+    <path d="M724 144l24-30 14 14 24-28 40 44z"/>
+    <circle cx="743" cy="96" r="6"/>
+  </g>
+  <text x="109" y="191">Selection</text><text x="775" y="191">Preview</text>
+  <text class="caption" x="440" y="51">Cache hit</text><text x="440" y="84">Reuse saved image</text>
+  <text class="caption" x="440" y="185">Cache miss</text><text x="440" y="218">Decode in worker</text>
+</svg>

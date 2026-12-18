@@ -1,0 +1,49 @@
+name: quickview
+arch: amd64
+version: ${PKG_VERSION}
+version_schema: none
+release: 1
+section: utils
+maintainer: Quick View contributors
+license: GPL-3.0-or-later
+description: Preview local files without opening their full applications
+contents:
+  - src: usr/lib/quickview
+    dst: /usr/lib/quickview
+    type: tree
+  - src: ../lib/quickview/bin/quickview
+    dst: /usr/bin/quickview
+    type: symlink
+  - src: usr/share
+    dst: /usr/share
+    type: tree
+deb:
+  compression: gzip
+overrides:
+  rpm:
+    depends:
+      - bash
+      - coreutils
+      - bubblewrap
+      - python3 >= 3.10
+      - python3-pyside6 >= 6.4
+  deb:
+    depends:
+      - bash
+      - coreutils
+      - bubblewrap
+      - python3 (>= 3.10)
+      - python3-pyside6.qtwidgets (>= 6.4)
+      - python3-pyside6.qtnetwork
+    recommends:
+      - python3-pyside6.qtdbus
+      - python3-pyside6.qtmultimedia
+      - python3-pyside6.qtpdf
+      - python3-pyside6.qtwebenginewidgets
+  archlinux:
+    depends:
+      - bash
+      - coreutils
+      - bubblewrap
+      - python>=3.10
+      - pyside6>=6.4

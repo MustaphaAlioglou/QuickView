@@ -175,6 +175,23 @@ class PreviewLifetime(unittest.TestCase):
         pending.done(True, "")
         q.cache_write.assert_not_called()
 
+    @patch.object(q, "MEM_CACHE_BYTES", 0)
+    def test_truncated_cache_stream_after_reopen_leaves_new_preview_alone(self):
+        job = self.open("picture.png")
+        image = q.QImage(32, 48, q.QImage.Format_RGB32)
+        image.fill(q.Qt.red)
+        pixels, job.header = renderers.raw_frame(image)
+        job.frame(pixels)
+        self.w.dismiss()
+        current = self.open("picture.png")
+        self.assertIsNotNone(current)
+        self.assertFalse(job.cancelled)
+        job.frame(png(image)[:24])
+        job.done(False, "stream truncated")
+        q.cache_write.assert_not_called()
+        self.assertIs(self.w._render_job, current)
+        self.assertFalse(self.w._preview_error)
+
     def test_cache_encoding_finishes_without_displacing_new_preview(self):
         job = self.open("picture.png")
         image = q.QImage(32, 48, q.QImage.Format_RGB32)
