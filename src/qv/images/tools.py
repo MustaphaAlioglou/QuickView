@@ -60,7 +60,10 @@ def export(source, job):
     image, dims = decode_image(source, limit, 16384, zoom=action == "Export PNG")
     if image.isNull() or (not width and dims != f"{image.width()}×{image.height()}"):
         raise ValueError("This image exceeds the full-resolution export limit.")
-    if action == "Rotate":
+    if action == "Edit":
+        from qv.images.adjust import render
+        image = render(image, job["edits"])
+    elif action == "Rotate":
         image = image.transformed(QTransform().rotate(job["angle"]))
     elif action == "Flip":
         horizontal = job["axis"] == "Horizontal"
@@ -88,14 +91,16 @@ def export(source, job):
     return bytes(buf.data())
 
 
-def _save(window, path, action):
+def _save(window, path, action, edits=None):
     from qv.preview import file_tools
     from qv.app.window import SandboxJob
 
     shell = window._shell
     job = {"op": "image_export", "action": action}
     fmt = "SVG" if action == "Optimise" else "PNG"
-    if action in ("Resize", "Export PNG"):
+    if action == "Edit":
+        job["edits"] = edits
+    elif action in ("Resize", "Export PNG"):
         tools = getattr(window._shell, "image_tools", None)
         width = int(tools.view.sceneRect().width()) if tools else 1024
         job["width"], ok = QInputDialog.getInt(
@@ -131,7 +136,7 @@ def _save(window, path, action):
         if not ok or not data:
             window.notify(error[:300] or "Could not create a copy.", "failure")
             return
-        suffix = {"Rotate": "rotated", "Flip": "flipped", "Resize": "resized",
+        suffix = {"Edit": "edited", "Rotate": "rotated", "Flip": "flipped", "Resize": "resized",
                   "Optimise": "optimised", "Remove Metadata": "clean"}.get(action, "copy")
         file_tools.save_copy(window, path, f"{Path(path).stem}-{suffix}.{fmt.lower()}", data)
 
@@ -161,14 +166,15 @@ def actions(window, path):
 
 
 def _is_image(path):
-    from qv.app.window import _guess_mime
+    from qv.app.window import SETTINGS, _guess_mime
+    from qv.desktop import config
 
-    return _guess_mime(path).startswith("image/") and os.path.isfile(path)
+    return not config.sensitive(path, SETTINGS) and _guess_mime(path).startswith("image/") and os.path.isfile(path)
 
 
 def _neighbours(path):
     """Check file type and stat only until the adjacent strip is full."""
-    from qv.app.window import _guess_mime, _siblings
+    from qv.app.window import _siblings
 
     entries, index = _siblings(path)
     if index is None:
@@ -177,7 +183,7 @@ def _neighbours(path):
         def nearby(indices):
             for i in indices:
                 item = entries[i]
-                if _guess_mime(item.name).startswith("image/") and item.is_file(follow_symlinks=False):
+                if not item.is_symlink() and _is_image(item.path):
                     yield item.path
 
         before = list(islice(nearby(range(index - 1, -1, -1)), 12))
@@ -192,6 +198,43 @@ def attach(window, shell, view, path):
 
     tools = shell.image_tools = _ImageTools(window, shell, view, path)
     tools.set_background(SETTINGS["image_background"])
+    if window.current_kind == "image":
+        edit = shell.bar.add_button("Edit Image", "Crop, Annotate and Adjust Colours")
+        edit.setFixedWidth(edit.fontMetrics().horizontalAdvance("Edit Image") + 22)
+        def begin():
+            from qv.images.adjust import Editor
+
+            if shell.segmented:
+                shell.activate_mode("Image")
+                shell.segmented.hide()
+            was_open = shell.side_btn.isChecked()
+            edit.hide()
+            shell.side_btn.setChecked(True)
+            shell.side_btn.hide()
+            shell.zoom.hide()
+            view.hide()
+            editor = Editor(window, view.item.pixmap().toImage())
+            shell._body.addWidget(editor.canvas, 1)
+            shell.set_side(editor)
+
+            def finish(save=False):
+                editor.canvas.hide()
+                editor.canvas.deleteLater()
+                shell.set_side(shell.inspector)
+                editor.deleteLater()
+                shell.side_btn.setChecked(was_open)
+                shell.side_btn.show()
+                if shell.segmented:
+                    shell.segmented.show()
+                edit.show()
+                view.show()
+                shell.zoom.show()
+                if save:
+                    _save(window, path, "Edit", editor.edits)
+
+            editor.buttons.rejected.connect(finish)
+            editor.buttons.accepted.connect(lambda: finish(True))
+        edit.clicked.connect(begin)
     if getattr(window, "_filmstrip", SETTINGS["image_filmstrip"]):
         tools.toggle_strip()
 
@@ -203,6 +246,10 @@ class _Histogram(QWidget):
         super().__init__()
         self.setObjectName("histogram")
         self.setAccessibleName("RGB Histogram")
+        self.setMouseTracking(True)
+        self.index = None
+        self.grid = QColor(theme["text_muted"])
+        self.grid.setAlpha(55)
         self.view = view
         self.foreground = QColor(theme["text_bright"])
         self.channels = []
@@ -216,28 +263,66 @@ class _Histogram(QWidget):
         data = bytes(image.constBits())
         self.channels = [Counter(data[c::4]) for c in range(3)]
 
+    def mouseMoveEvent(self, event):
+        self.index = max(0, min(255, round(255 * (event.position().x() - 24) / max(1, self.width() - 48))))
+        self.update()
+
+    def leaveEvent(self, event):
+        self.index = None
+        self.update()
+
     def paintEvent(self, event):
         import math
-        paint = QPainter(self)
-        paint.setPen(self.foreground)
-        area = self.rect().adjusted(20, 10, -20, -32)
-        height = area.height() / 3
-        unit = area.width() / 256
-        labels = (("Red", "#ec6767"), ("Green", "#42b97e"), ("Blue", "#599dea"))
+        from PySide6.QtGui import QLinearGradient, QPainterPath
+        from PySide6.QtCore import QPointF
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        area = QRectF(self.rect()).adjusted(24, 10, -24, -36)
+        height, unit = area.height()/3, area.width()/255
+        labels = (("Red", "#f16d73"), ("Green", "#4dc790"), ("Blue", "#62a7ff"))
         for row, (counts, (label, colour)) in enumerate(zip(self.channels, labels)):
-            top = area.y() + height * row
-            bottom = top + height - 4
-            scale = max(1, height - 32) / math.log1p(max(counts.values(), default=1))
-            paint.drawText(area.x(), int(top + 17), label)
-            paint.fillRect(QRectF(area.x(), top + 23, area.width(), height - 27),
-                           QColor(128, 128, 128, 30))
-            for index, count in counts.items():
-                size = math.log1p(count) * scale
-                paint.fillRect(QRectF(area.x() + index * unit, bottom - size, max(1, unit), size),
-                               QColor(colour))
-        for label, align in (("0", Qt.AlignLeft), ("Sampled RGB · Log Scale", Qt.AlignHCenter),
-                             ("255", Qt.AlignRight)):
-            paint.drawText(self.rect().adjusted(20, 0, -20, -10), align | Qt.AlignBottom, label)
+            top = area.y()+height*row
+            box = QRectF(area.x(), top+27, area.width(), height-36)
+            p.setPen(Qt.NoPen)
+            ink = QColor(colour)
+            p.setBrush(ink)
+            p.drawEllipse(QPointF(area.x()+5, top+14), 4, 4)
+            p.setPen(self.foreground)
+            p.drawText(int(area.x()+17), int(top+18), label)
+            total = max(1, sum(counts.values()))
+            mean = sum(k*v for k, v in counts.items())/total
+            detail = (f"Mean  {mean:.1f}    ·    Peak  {max(counts,key=counts.get, default=0)}"
+                      if self.index is None else f"Level {self.index}    ·    {counts[self.index]:,} pixels    ·    {counts[self.index]/total:.1%}")
+            p.drawText(QRectF(area.x(), top, area.width(), 26), Qt.AlignRight | Qt.AlignVCenter, detail)
+            if box.height() < 4:
+                continue
+            p.setPen(self.grid)
+            for i in range(5):
+                x = box.left()+box.width()*i/4
+                y = box.top()+box.height()*i/4
+                p.drawLine(QLineF(x, box.top(), x, box.bottom()))
+                p.drawLine(QLineF(box.left(), y, box.right(), y))
+            scale = box.height()/math.log1p(max(counts.values(), default=1))
+            curve = QPainterPath(box.bottomLeft())
+            for index in range(256):
+                curve.lineTo(box.left()+index*unit, box.bottom()-math.log1p(counts[index])*scale)
+            curve.lineTo(box.bottomRight())
+            gradient = QLinearGradient(box.topLeft(), box.bottomLeft())
+            ink.setAlpha(185)
+            gradient.setColorAt(0, ink)
+            ink.setAlpha(28)
+            gradient.setColorAt(1, ink)
+            p.fillPath(curve, gradient)
+            p.strokePath(curve, QPen(QColor(colour), 1.4))
+            if self.index is not None:
+                x = box.left()+self.index*unit
+                p.setPen(self.foreground)
+                p.drawLine(QLineF(x, box.top(), x, box.bottom()))
+        p.setPen(self.foreground)
+        for label, align in (("0", Qt.AlignLeft), ("Sampled RGB · Log Scale", Qt.AlignHCenter), ("255", Qt.AlignRight)):
+            p.drawText(self.rect().adjusted(24, 0, -24, -12), align | Qt.AlignBottom, label)
+        p.end()
 
 
 def exif_tags(tags):
@@ -385,7 +470,7 @@ def photo_modes(shell, view):
 
     def change(mode):
         view.setVisible(mode == "Image")
-        shell.status.setVisible(mode == "Image")
+        shell.zoom.setVisible(mode == "Image")
         chart.setVisible(mode == "Histogram")
         if channels:
             channels.setVisible(mode == "Channels")
@@ -459,7 +544,30 @@ class _ImageTools(QObject):
         self.colours = _colours(view.item.pixmap())
         self.strip = self.strip_job = self.compare_job = self.overlay = None
         self.picking = False
+        self.photo_label = QLabel(view.viewport())
+        self.photo_label.setObjectName("photoOverlay")
+        self.photo_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.photo_label.setTextFormat(Qt.PlainText)
+        self.photo_label.setStyleSheet("background: rgba(0,0,0,175); color: white; padding: 6px 10px; border-radius: 4px;")
+        self.photo_label.hide()
         view.viewport().installEventFilter(self)
+
+    def set_photo_label(self, meta, dims):
+        from qv.app.window import SETTINGS
+        parts = [os.path.basename(self.path), dims]
+        for field in ("camera", "focal", "exposure", "aperture", "iso"):
+            if meta.get(field):
+                value = str(meta[field])[:48]
+                parts.append("ISO " + value if field == "iso" else value)
+        self.photo_label.setText("  ·  ".join(parts).replace("\n", " "))
+        self._place_photo_label()
+        self.photo_label.setVisible(self.window._fullscreen and SETTINGS["image_overlay"] == "on")
+
+    def _place_photo_label(self):
+        area = self.view.viewport().rect().adjusted(12, 12, -12, -12)
+        self.photo_label.setMaximumWidth(max(1, area.width()))
+        self.photo_label.adjustSize()
+        self.photo_label.move(12, max(0, area.bottom() - self.photo_label.height()))
 
     def _show_image(self):
         if self.view.isHidden():
@@ -481,11 +589,15 @@ class _ImageTools(QObject):
 
     def set_background(self, key):
         if key.startswith("checker"):
-            tile = QPixmap(20, 20)
-            tile.fill(QColor("#cccccc"))
+            from qv.app.window import SETTINGS
+            side = SETTINGS["checker_size"]
+            a, b = {"neutral": ("#cccccc", "#ffffff"), "dark": ("#232323", "#404040"),
+                    "light": ("#ececec", "#ffffff")}[SETTINGS["checker_theme"]]
+            tile = QPixmap(2 * side, 2 * side)
+            tile.fill(QColor(a))
             painter = QPainter(tile)
-            painter.fillRect(0, 0, 10, 10, Qt.white)
-            painter.fillRect(10, 10, 10, 10, Qt.white)
+            painter.fillRect(0, 0, side, side, QColor(b))
+            painter.fillRect(side, side, side, side, QColor(b))
             painter.end()
             self.view.setBackgroundBrush(QBrush(tile))
         else:
@@ -509,9 +621,11 @@ class _ImageTools(QObject):
         self.picking = False
         self.view.viewport().setCursor(Qt.OpenHandCursor)
         self.shell.status.set_parts()
-        self.shell.status.show()
+        self.shell.zoom.show()
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            self._place_photo_label()
         press = event.type() == QEvent.MouseButtonPress
         if self.picking and press:
             if event.button() == Qt.LeftButton:

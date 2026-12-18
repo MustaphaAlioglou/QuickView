@@ -93,6 +93,7 @@ class SettingsFlow(unittest.TestCase):
         images = set()
         for i in range(dialog.nav.count()):
             item = dialog.nav.item(i)
+            self.assertIn((120, 120), [size.toTuple() for size in item.icon().availableSizes()], item.text())
             image = item.icon().pixmap(30).toImage()
             self.assertEqual(image.size().toTuple(), (30, 30), item.text())
             self.assertEqual(item.icon().pixmap(30, QIcon.Selected).toImage(), image, item.text())

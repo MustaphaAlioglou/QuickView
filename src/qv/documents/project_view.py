@@ -33,7 +33,7 @@ def plain(text=""):
     return edit
 
 
-def revision(root, member):
+def revision(root, member, code=None):
     tabs = QTabWidget()
     views = {label: plain("Loading…") for label in ("Changes", "Blame", "History")}
     for label, edit in views.items():
@@ -58,6 +58,8 @@ def revision(root, member):
                 reply.get(key)
                 or ("No tracked changes." if key == "diff" else "Unavailable.")
             )
+        if code is not None and isValid(code):
+            code.set_changes(reply.get("marks"))
         edit = views["Changes"]
         highlights = []
         for line, text in enumerate(edit.toPlainText().splitlines()[:4000]):
@@ -107,6 +109,8 @@ def overview(window, shell, doc):
             ["Diff", " ".join(doc["totals"]) or "Clean"],
         ],
     )
+    if doc.get("tracked_storage"):
+        group("Tracked Project Files", list(doc["tracked_storage"].items()))
     languages = doc["languages"]
     if languages:
         total = sum(languages.values())
@@ -139,6 +143,18 @@ def overview(window, shell, doc):
     listing.currentRowChanged.connect(choose)
     tabs.addTab(split, "Changes")
     tabs.addTab(plain("\n".join(doc["graph"])), "History")
+    if doc.get("worktrees"):
+        worktrees = QTreeWidget()
+        worktrees.setRootIsDecorated(False)
+        worktrees.setHeaderLabels(["Path", "Branch", "Working Tree"])
+        worktrees.setColumnWidth(0, 320)
+        for path, branch in doc["worktrees"]:
+            status = "Not Inspected"
+            if path == "/work":
+                path = str(root)
+                status = "Modified" if doc["changes"] else "Clean"
+            QTreeWidgetItem(worktrees, [path, branch, status])
+        tabs.addTab(worktrees, "Worktrees")
     if doc["readme"]:
         # Markdown parsing belongs in the sandboxed file preview.
         tabs.addTab(plain(doc["readme"]), "README")

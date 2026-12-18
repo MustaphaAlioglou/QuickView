@@ -136,7 +136,16 @@ def _crash(text, ext):
     return {"headers": ["Field", "Value"], "rows": rows}
 
 
-def _patch(text):
+def changes(diff):
+    marks = []
+    try:
+        _patch(diff, marks)
+    except ValueError:
+        pass
+    return marks
+
+
+def _patch(text, marks=None):
     rows = []
     old = new = None
     old_end = new_end = 0
@@ -148,6 +157,13 @@ def _patch(text):
         for left, right in zip_longest(removed, added, fillvalue=("", "")):
             if len(rows) >= 1000:
                 break
+            if marks is not None:
+                if left[0] and right[0]:
+                    marks.append([int(right[0]), "~"])
+                elif right[0]:
+                    marks.append([int(right[0]), "+"])
+                elif not marks or marks[-1] != [new, "-"]:
+                    marks.append([new, "-"])
             rows.append([*left, *right])
         removed.clear()
         added.clear()

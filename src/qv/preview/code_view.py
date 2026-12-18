@@ -9,9 +9,59 @@
 
 """Source and raw text previews with line numbers, folding and a minimap."""
 
+import re
+
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QTextFormat
-from PySide6.QtWidgets import QFrame, QPlainTextEdit, QTextEdit, QWidget
+from PySide6.QtGui import QColor, QFont, QPainter, QTextCursor, QTextFormat, QTextOption
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QPlainTextDocumentLayout,
+    QPlainTextEdit,
+    QTextEdit,
+    QWidget,
+)
+
+_MARKERS = {"+": "#39b66b", "-": "#e25e58", "~": "#4b9dea"}
+_COLOUR = re.compile(r"#(?:[a-f0-9]{3}|[a-f0-9]{6})\b|\brgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", re.IGNORECASE)
+
+
+class _SpacedLayout(QPlainTextDocumentLayout):
+    # QPlainTextEdit ignores QTextBlockFormat.lineHeight.
+    def __init__(self, document, gap):
+        super().__init__(document)
+        self.gap = gap
+
+    def blockBoundingRect(self, block):
+        rect = super().blockBoundingRect(block)
+        if block.isVisible():
+            rect.adjust(0, 0, 0, self.gap)
+        return rect
+
+
+def configure_font(edit, settings):
+    family = settings.get("code_font", "monospace")
+    if not all(c.isalnum() or c in " -_." for c in family):
+        family = "monospace"
+    font = QFont(family)
+    font.setStyleHint(QFont.Monospace)
+    font.setPixelSize(settings.get("code_size", 12))
+    font.setWeight({"medium": QFont.Medium, "bold": QFont.Bold}.get(settings.get("code_weight"), QFont.Normal))
+    if hasattr(QFont, "Tag"):
+        for tag in ("liga", "calt"):
+            font.setFeature(QFont.Tag(tag), int(settings.get("code_ligatures", "on") == "on"))
+    elif settings.get("code_ligatures") == "off":
+        font.setStyleStrategy(QFont.PreferNoShaping)
+    edit.setFont(font)
+    doc = edit.document()
+    gap = settings.get("code_spacing", 0)
+    if gap != getattr(doc.documentLayout(), "gap", 0):
+        doc.setDocumentLayout(_SpacedLayout(doc, gap))
+    option = doc.defaultTextOption()
+    flags = QTextOption.ShowTabsAndSpaces | QTextOption.ShowLineAndParagraphSeparators
+    option.setFlags(option.flags() | flags if settings.get("code_invisibles") == "on" else option.flags() & ~flags)
+    doc.setDefaultTextOption(option)
+    return font
 
 
 class _Gutter(QWidget):
@@ -63,6 +113,11 @@ class _Minimap(QWidget):
         colour.setAlpha(48)
         painter.fillRect(0, start * height // count, self.width(), max(4, (end + 1 - start) * height // count), colour)
 
+        for line, mark in edit.changes.items():
+            painter.fillRect(0, (line-1)*height//count, 5, 3, QColor(_MARKERS[mark]))
+        for diagnostic in edit.diagnostics:
+            painter.fillRect(self.width()-5, diagnostic.cursor.blockNumber()*height//count, 5, 3, QColor("#ed6a65"))
+
     def mousePressEvent(self, event):
         edit = self.parent()
         line = int(edit.blockCount() * event.position().y() / max(1, self.height()))
@@ -80,20 +135,21 @@ class CodeView(QPlainTextEdit):
         settings = settings or {}
         self.setReadOnly(True)
         self.setFrameShape(QFrame.NoFrame)
-        family = settings.get("code_font", "monospace")
-        if not all(c.isalnum() or c in " -_." for c in family):
-            family = "monospace"
-        font = QFont(family)
-        font.setStyleHint(QFont.Monospace)
-        font.setPixelSize(settings.get("code_size", 12))
-        self.setFont(font)
+        self.settings = settings
+        font = configure_font(self, settings)
+        family = font.family()
         self.setStyleSheet(
             f"QPlainTextEdit {{ background-color: {theme['bg']};"
             f" color: {theme['text_dim']}; border: none;"
-            f" padding: 6px 4px; font-size: {font.pixelSize()}px; font-family: '{family}'; }}"
+            f" padding: 6px 4px; font-size: {font.pixelSize()}px; font-family: '{family}';"
+            f" font-weight: {font.weight().value}; }}"
         )
         self.ensurePolished()
         self.setTabStopDistance(settings.get("code_indent", 4) * self.fontMetrics().horizontalAdvance(" "))
+        self.semantic = []
+        self.diagnostics = []
+        self.changes = {}
+        self.scope = None
         self.folds = {}
         self.collapsed = set()
         self._gutter = _Gutter(self)
@@ -114,8 +170,30 @@ class CodeView(QPlainTextEdit):
 
     def _update_width(self, *_):
         right = 0 if self.minimap.isHidden() else self.minimap.width()
-        self.setViewportMargins(self.gutter_width(), 0, right, 0)
+        top = self.scope.height() if self.scope else 0
+        self.setViewportMargins(self.gutter_width(), top, right, 0)
         self.minimap.update()
+
+    def pin_scope(self, outline):
+        ranges = [(n, self.folds[n], name) for _, name, n, _ in outline if n in self.folds]
+        if not ranges:
+            return
+        ranges.sort()
+        self.scope = QLabel(self)
+        self.scope.setTextFormat(Qt.PlainText)
+        self.scope.setFixedHeight(self.fontMetrics().height() + 10)
+        self.scope.setIndent(10)
+        self.scope.setStyleSheet(f"color:{self.theme['text_soft']};background:{self.theme['bg_alt']}")
+        self.scope.setAccessibleName("Current Scope")
+        self.scope.show()
+        self._update_width()
+
+        def update():
+            line = self.firstVisibleBlock().blockNumber() + 1
+            self.scope.setText(" › ".join(name for first, last, name in ranges if first <= line <= last))
+
+        self.verticalScrollBar().valueChanged.connect(update)
+        update()
 
     def _update_gutter(self, rect, dy):
         if dy:
@@ -128,7 +206,9 @@ class CodeView(QPlainTextEdit):
         cr = self.contentsRect()
         self.minimap.setGeometry(self.viewport().geometry().right() + 1, cr.top(),
                                  self.minimap.width(), cr.height())
-        self._gutter.setGeometry(QRect(cr.left(), cr.top(),
+        if self.scope:
+            self.scope.setGeometry(cr.left(), cr.top(), cr.width(), self.scope.height())
+        self._gutter.setGeometry(QRect(cr.left(), self.viewport().geometry().top(),
                                        self.gutter_width(), cr.height()))
 
     def _mark_line(self):
@@ -138,8 +218,41 @@ class CodeView(QPlainTextEdit):
         sel.format.setProperty(QTextFormat.FullWidthSelection, True)
         sel.cursor = self.textCursor()
         sel.cursor.clearSelection()
-        self.setExtraSelections([sel])
+        selected = [sel] if self.settings.get("code_line", "on") == "on" else []
+        if self.settings.get("code_matches") == "on":
+            selected.extend(self._pair())
+        self.setExtraSelections([*selected, *self.semantic, *self.diagnostics])
         self._gutter.update()
+        self.minimap.update()
+
+    def _pair(self):
+        doc = self.document()
+        cursor = self.textCursor().position()
+        pairs = "()[]{}"
+        for pos in (cursor, cursor - 1):
+            if pos < 0 or (char := doc.characterAt(pos)) not in pairs:
+                continue
+            step = 1 if pairs.index(char) % 2 == 0 else -1
+            close = pairs[pairs.index(char) + step]
+            depth = 1
+            # shortcut: textual matching within 8 KiB of the cursor, until parsers expose pairs.
+            for offset in range(1, 8193):
+                other = pos + offset * step
+                if not 0 <= other < doc.characterCount() - 1:
+                    break
+                token = doc.characterAt(other)
+                depth += (token == char) - (token == close)
+                if not depth:
+                    for at in sorted((pos, other)):
+                        pair = QTextEdit.ExtraSelection()
+                        pair.cursor = QTextCursor(doc)
+                        pair.cursor.setPosition(at)
+                        pair.cursor.setPosition(at + 1, QTextCursor.KeepAnchor)
+                        pair.format.setBackground(QColor(self.theme["sel_tree"]))
+                        pair.format.setFontUnderline(True)
+                        yield pair
+                    return
+            break
 
     def fold(self, line):
         if line not in self.folds:
@@ -179,7 +292,9 @@ class CodeView(QPlainTextEdit):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self.folds:
+        rainbow = self.settings.get("code_rainbow") == "on"
+        swatches = self.settings.get("code_swatches") == "on"
+        if not (self.folds or rainbow or swatches):
             return
         painter = QPainter(self.viewport())
         painter.setPen(QColor(self.theme["line"]))
@@ -190,14 +305,50 @@ class CodeView(QPlainTextEdit):
             if rect.top() > event.rect().bottom():
                 break
             if block.isVisible() and rect.bottom() >= event.rect().top():
-                text = block.text()[:128]
+                text = block.text()[:2048]
+                if swatches:
+                    for match in _COLOUR.finditer(text):
+                        if match[1]:
+                            rgb = list(map(int, match.groups()))
+                            if max(rgb) > 255:
+                                continue
+                            colour = QColor(*rgb)
+                        else:
+                            colour = QColor(match[0])
+                        cursor = QTextCursor(block)
+                        offset = len(text[:match.start()].encode("utf-16-le")) // 2
+                        cursor.setPosition(block.position() + offset)
+                        point = self.cursorRect(cursor).bottomLeft()
+                        painter.fillRect(point.x(), point.y()-2, 18, 3, colour)
+                if not (rainbow or self.folds):
+                    block = block.next()
+                    continue
+                text = text[:128]
                 prefix = text[:len(text)-len(text.lstrip())]
                 width = self.fontMetrics().horizontalAdvance(prefix.replace("\t", " " * max(1,round(step/self.fontMetrics().horizontalAdvance(" ")))))
                 for i in range(min(24, round(width/step))):
                     x = round(self.contentOffset().x()+self.document().documentMargin()+step*i)
+                    if rainbow:
+                        painter.setPen(QColor.fromHsv((i * 65 + 190) % 360, 135, 190, 180))
                     painter.drawLine(x,round(rect.top()),x,round(rect.bottom()))
             block = block.next()
         painter.end()
+
+    def set_changes(self, marks):
+        if isinstance(marks, list):
+            for mark in marks[:1000]:
+                if (isinstance(mark, list) and len(mark) == 2 and type(mark[0]) is int
+                        and 0 <= mark[0] <= self.blockCount() + 1 and mark[1] in ("+", "-", "~")):
+                    self.changes[max(1, min(mark[0], self.blockCount()))] = mark[1]
+        self.minimap.update()
+        self._gutter.setToolTip("Git changes • + Added, − Deleted, ~ Modified")
+        self._gutter.update()
+
+    def jump_change(self, direction):
+        if self.changes:
+            rows = sorted(self.changes, reverse=direction < 0)
+            current = self.textCursor().blockNumber() + 1
+            self.go_to_line(next((r for r in rows if direction * (r - current) > 0), rows[0]))
 
     def paint_gutter(self, event):
         p = QPainter(self._gutter)
@@ -219,6 +370,9 @@ class CodeView(QPlainTextEdit):
                     p.drawText(0, top, 12, height, Qt.AlignCenter, "›" if number+1 in self.collapsed else "⌄")
                 p.drawText(0, top, self._gutter.width() - 10, height,
                            Qt.AlignRight, str(number + 1))
+                if mark := self.changes.get(number + 1):
+                    p.setPen(QColor(_MARKERS[mark]))
+                    p.drawText(self._gutter.width() - 10, top, 10, height, Qt.AlignCenter, mark)
             block = block.next()
             top = bottom
             bottom = top + round(self.blockBoundingRect(block).height())

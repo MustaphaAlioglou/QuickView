@@ -23,10 +23,35 @@ PACKAGES = {
 MIB = 1024 * 1024
 
 
+PROJECT_DIRS = {
+    **dict.fromkeys(("node_modules", ".venv", "venv", "vendor", "Pods"), "Dependencies"),
+    **dict.fromkeys(("target", "build", "dist", "out", ".build"), "Build Outputs"),
+    **dict.fromkeys((".cache", ".pytest_cache", ".ruff_cache", "__pycache__", ".mypy_cache"), "Caches"),
+    ".git": "Git",
+}
+
+
+def is_environment(name):
+    name = name.lower()
+    return name.startswith(".env.") or name.endswith(".env")
+
+
 def _kind(name, mime):
     from qv.documents import readers
 
     ext = Path(name).suffix.lower()
+    if is_environment(name):
+        return "Environment"
+    if name.lower() in ("cargo.lock", "package-lock.json", "yarn.lock", "go.sum"):
+        return "Lockfile"
+    if ext in (".mht", ".mhtml"):
+        return "Web Archive"
+    if ext == ".torrent":
+        return "Torrent"
+    if ext in (".po", ".pot"):
+        return "Gettext"
+    if ext == ".bib":
+        return "BibTeX"
     if ext in readers.KINDS and not (ext == ".dot" and mime == "application/msword"):
         return readers.KINDS[ext]
     if ext in SQLITE or mime in ("application/vnd.sqlite3", "application/x-sqlite3"):
@@ -41,6 +66,8 @@ def _kind(name, mime):
         return "Font"
     if ext in (".crt", ".cer", ".der", ".pem"):
         return "Certificate"
+    if ext in (".las", ".laz"):
+        return "Point Cloud"
     if ext in (".obj", ".stl", ".3mf", ".glb", ".gltf", ".fbx"):
         return "3D Model"
     return PACKAGES.get(ext)
@@ -57,7 +84,7 @@ def _read(fd, limit):
     return data
 
 
-def _sqlite(fd, table):
+def _sqlite(fd, table, page, page_size):
     import sqlite3
     import tempfile
 
@@ -82,11 +109,13 @@ def _sqlite(fd, table):
                 raise ValueError("No readable data tables in this database.")
             current = table if table in tables else tables[0]
             quoted = current.replace('"', '""')
-            result = db.execute(f'SELECT * FROM "{quoted}" LIMIT 101')
+            result = db.execute(f'SELECT * FROM "{quoted}" LIMIT ? OFFSET ?', (page_size + 1, page * page_size))
             headers = [item[0][:100] for item in result.description[:40]]
             rows = []
+            has_next = False
             for row in result:
-                if len(rows) == 100:
+                if len(rows) == page_size:
+                    has_next = True
                     break
                 rows.append(
                     [
@@ -100,6 +129,13 @@ def _sqlite(fd, table):
                 )
             return {
                 "tables": tables,
+                "page_size": page_size,
+                "relationships": [list(r) for r in db.execute(
+                    'SELECT t.name, f."from", f."table", f."to" '
+                    'FROM sqlite_schema t JOIN pragma_foreign_key_list(t.name) f '
+                    "WHERE t.type='table' LIMIT 100"
+                )],
+                "has_next": has_next,
                 "table": current,
                 "schema": (
                     [
@@ -123,7 +159,7 @@ def _sqlite(fd, table):
                 ),
                 "headers": headers,
                 "rows": rows,
-                "notice": "Read-only snapshot · Up to 200 tables, 100 rows, 40 columns and 256 characters per cell.",
+                "notice": f"Read-only snapshot · {page_size} rows per page, up to 40 columns and 256 characters per cell.",
             }
         finally:
             db.close()
@@ -170,13 +206,35 @@ def _compose(data):
     }
 
 
+def _figure(raw):
+    import base64
+    import io
+
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(io.BytesIO(raw), formats=("PNG","JPEG")) as image:
+            if image.width * image.height > 8_000_000:
+                return None
+            image.thumbnail((960,720))
+            pixels = image.convert("RGBA").tobytes()
+            return [image.width,image.height,base64.b64encode(pixels).decode("ascii")]
+    except (ValueError,OSError,Image.DecompressionBombError):
+        return None
+
+
 def _notebook(data):
+    import base64
+
     def text(value):
         if isinstance(value, list):
             return "".join(piece for piece in value if isinstance(piece, str))
         return value if isinstance(value, str) else ""
 
-    cells = []
+    cells, figures, executions = [], [], []
+    remaining = 3_000_000
     budget = 256 * 1024
     for cell in json.loads(data)["cells"]:
         if budget <= 0 or len(cells) >= 200:
@@ -186,8 +244,20 @@ def _notebook(data):
             continue
         source = text(cell.get("source"))[:budget]
         budget -= len(source)
+        count = cell.get("execution_count")
+        executions.append(count if type(count) is int and 0 <= count < 2**31 else None)
         output = []
         for item in cell.get("outputs", [])[:20]:
+            media = item.get("data", {})
+            encoded = text(media.get("image/png") or media.get("image/jpeg"))
+            if encoded and remaining and len(figures) < 20:
+                try:
+                    image = _figure(base64.b64decode("".join(encoded.split()), validate=True))
+                except ValueError:
+                    image = None
+                if image and image[0] * image[1] <= remaining:
+                    figures.append([len(cells) + 1, *image])
+                    remaining -= image[0] * image[1]
             saved = text(
                 item.get("text")
                 or item.get("data", {}).get("text/plain")
@@ -199,7 +269,9 @@ def _notebook(data):
         cells.append([kind, source, "\n".join(output)])
     return {
         "cells": cells,
-        "notice": "Saved text output only · Up to 200 cells and 256 KiB of text.",
+        "figures": figures,
+        "executions": executions,
+        "notice": "Saved outputs only · Up to 200 cells, 256 KiB of text and 20 images (3 MP total).",
     }
 
 
@@ -243,7 +315,28 @@ def decode(fd, job):
     if kind in readers.KINDS.values():
         doc = readers.decode(fd, job)
     elif kind == "SQLite":
-        doc = _sqlite(fd, job.get("table"))
+        doc = _sqlite(fd, job.get("table"), max(0, int(job.get("page", 0))), readers.page_size(job))
+    elif kind in ("Web Archive", "BibTeX", "Torrent"):
+        from qv.documents import data_files
+
+        if kind == "Web Archive":
+            doc = data_files.web_archive(_read(fd, 16 * MIB))
+        elif kind == "BibTeX":
+            doc = data_files.bibliography(_read(fd, 2 * MIB).decode("utf-8-sig", "replace"))
+        else:
+            doc = data_files.torrent(_read(fd, 8 * MIB))
+    elif kind == "Gettext":
+        from qv.documents.data_files import gettext_catalog
+
+        doc = gettext_catalog(_read(fd, 2 * MIB).decode("utf-8-sig", "replace"))
+    elif kind == "Environment":
+        from qv.documents.data_files import environment
+
+        doc = environment(_read(fd, MIB).decode("utf-8-sig", "replace"), job.get("reveal"))
+    elif kind == "Lockfile":
+        from qv.documents.data_files import lockfile
+
+        doc = lockfile(name.lower(), _read(fd, 8 * MIB).decode("utf-8-sig", "replace"))
     elif kind == "Compose":
         doc = _compose(_read(fd, MIB))
     elif kind == "Notebook":
@@ -254,6 +347,10 @@ def decode(fd, job):
         doc = _certificate(_read(fd, MIB))
     elif kind == "Font":
         doc = _font(_read(fd, 32 * MIB), job)
+    elif kind == "Point Cloud":
+        from qv.documents import point_cloud
+
+        doc = point_cloud.decode(fd)
     elif kind == "3D Model":
         doc = _model(_read(fd, 32 * MIB), Path(name).suffix.lower())
     elif kind in PACKAGES.values():
@@ -369,6 +466,11 @@ def _package(fd, ext):
             "Summary",
             "License",
             "Vendor",
+            "Packager",
+            "Group",
+            "SourceRPM",
+            "BuildHost",
+            "OS",
             "URL",
             "Size",
         )
@@ -489,7 +591,16 @@ def _import_model(data, ext):
                             # Assimp may append a white fallback under the same name.
                             materials.setdefault(material, "#%02x%02x%02x" % tuple(rgb))
         with (root / "scene.obj").open("rb") as file:
-            return _model(_read(file.fileno(), 32 * MIB), ".obj", materials)
+            doc = _model(_read(file.fileno(), 32 * MIB), ".obj", materials)
+        if ext in (".glb", ".gltf"):
+            from qv.documents import mesh_materials
+            import struct
+
+            try:
+                doc["textures"] = mesh_materials.inspect(data, ext)
+            except (ValueError, KeyError, TypeError, RecursionError, AttributeError, struct.error):
+                pass  # Optional thumbnails must never prevent a mesh preview.
+        return doc
 
 
 def _model(data, ext, materials=None):
@@ -497,6 +608,7 @@ def _model(data, ext, materials=None):
 
     if ext not in (".obj", ".stl"):
         return _import_model(data, ext)
+    materials = materials or {}
     colours = []
     colour = None
     triangles = []
@@ -520,8 +632,11 @@ def _model(data, ext, materials=None):
             row = raw.partition(b"#")[0].split()
             if not row:
                 continue
-            if row[0] == b"usemtl" and materials:
-                colour = materials.get(raw[7:].strip())
+            if row[0] == b"usemtl":
+                material = raw[7:].strip()
+                if len(materials) < 100:
+                    materials.setdefault(material, None)
+                colour = materials.get(material)
             elif row[0] in (b"v", b"vertex"):
                 x, y, z = map(float, row[1:4])
                 vertices.append((x, y, z))
@@ -555,7 +670,14 @@ def _model(data, ext, materials=None):
             for face in triangles
         ],
         "colours": colours,
-        "stats": [["Triangles", len(triangles)], ["Materials", len(materials or {})]],
+        "materials": [[name[:160].decode("utf-8", "replace"), shade]
+                      for name, shade in list(materials.items())[:100]],
+        "stats": [
+            ["Triangles", len(triangles)],
+            ["Vertices", len(set(points))],
+            ["Materials", len(materials or {})],
+            ["Size", " × ".join(f"{hi-lo:.4g}" for lo,hi in bounds)],
+        ],
         "notice": "First 4,000 triangles." if len(triangles) == limit else "",
     }
 
@@ -712,10 +834,13 @@ def _repository(member=None):
         return data.rstrip("\0").split("\0") if "-z" in args else data.splitlines()
 
     if member:
+        from qv.documents.reading import changes as line_changes
+        diff = "\n".join(
+            git("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", member)
+        )[:200000]
         return {
-            "diff": "\n".join(
-                git("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", member)
-            )[:200000],
+            "diff": diff,
+            "marks": line_changes(diff),
             "blame": "\n".join(
                 git("blame", "--no-textconv", "-L", "1,+500", "--", member)
             )[:100000],
@@ -772,9 +897,15 @@ def _repository(member=None):
         lua="Lua",
         vue="Vue",
     )
-    counts = Counter(
-        names.get(Path(p).suffix[1:].lower()) for p in git("ls-files", "-z")
-    )
+    counts = Counter()
+    tracked_storage = Counter()
+    for filename in git("ls-files", "-z"):
+        path = Path(filename)
+        counts[names.get(path.suffix[1:].lower())] += 1
+        for part in path.parts[:-1]:
+            if part in PROJECT_DIRS:
+                tracked_storage[PROJECT_DIRS[part]] += 1
+                break
     counts.pop(None, None)
     languages.update(counts.most_common(20))
     deps = {}
@@ -814,8 +945,18 @@ def _repository(member=None):
         except (ImportError, ValueError, AttributeError, TypeError, RecursionError):
             pass
         deps[name] = content[:8000]
+    worktrees = []
+    for field in git("worktree", "list", "--porcelain", "-z"):
+        if field.startswith("worktree "):
+            if len(worktrees) >= 100:
+                break
+            worktrees.append([field[9:], "Detached"])
+        elif field.startswith("branch ") and worktrees:
+            worktrees[-1][1] = field[7:].removeprefix("refs/heads/")
     return {
         "kind": "Repository",
+        "worktrees": worktrees,
+        "tracked_storage": tracked_storage,
         "stats": [
             ["Branch", branch[:64]],
             ["Commits", next(iter(git("rev-list", "--count", "HEAD")), "0")],
@@ -840,4 +981,5 @@ if __name__ == "__main__":
     import sys
 
     if sys.argv[1:2] == ["--repository"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         print(json.dumps(_repository(*sys.argv[2:])))

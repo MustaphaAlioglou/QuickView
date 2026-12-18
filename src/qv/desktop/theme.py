@@ -327,3 +327,43 @@ def icon(name, colour, selected=None, *, directory=ICONS):
             pix.setDevicePixelRatio(2)
             result.addPixmap(pix, mode)
     return result
+
+
+def contrast(panel):
+    from PySide6.QtGui import QColor
+
+    dark = QColor(panel["bg"]).lightness() < 128
+    ink, bg = ("#ffffff", "#000000") if dark else ("#000000", "#ffffff")
+    for key in panel:
+        if key.startswith("text") or key in ("tab_text", "tree_text", "scroll_handle", "border", "line", "input_border"):
+            panel[key] = ink
+    for key in ("bg", "bg_alt", "surface", "surface_head", "surface_alt", "btn", "btn_hover", "tree_hover"):
+        panel[key] = bg
+    panel.update(accent=ink, accent_text=bg, sel_tree=ink, sel_table=ink, tab_sel=ink,
+                 tab_sel_text=bg, active=ink, on_active=bg, slider_handle=ink)
+
+
+def interface_font(values):
+    from PySide6.QtWidgets import QApplication
+
+    font = QApplication.font()
+    if values.get("global_font", "system") != "system":
+        font.setFamily(values["global_font"])
+    if font.pointSizeF() > 0:
+        font.setPointSizeF(font.pointSizeF() * values.get("ui_scale", 100) / 100)
+    return font
+
+
+def interface_style(style, values):
+    import re
+
+    scale = values.get("ui_scale", 100) / 100
+    if scale != 1:
+        style = re.sub(r"font-size: (\d+)px", lambda m: f"font-size: {round(int(m[1])*scale)}px", style)
+    if values.get("large_controls") == "on":
+        style += "\nQPushButton, QSpinBox, QComboBox, QLineEdit { min-height: 30px; }"
+    density = values.get("density")
+    if density in ("compact", "spacious"):
+        padding = 1 if density == "compact" else 6
+        style += f"\nQTreeView::item, QListView::item {{ padding-top: {padding}px; padding-bottom: {padding}px; }}"
+    return style

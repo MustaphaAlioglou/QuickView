@@ -22,6 +22,8 @@ BOOKS = {
     ".oxps": "OpenXPS",
     ".cbz": "Comic",
     ".cbr": "Comic",
+    ".cbt": "Comic",
+    ".cb7": "Comic",
     ".djvu": "DjVu",
     ".djv": "DjVu",
 }
@@ -153,7 +155,11 @@ def _book(source, dest, page, doc):
         doc["source_title"] = "Text"
 
 
-def _parquet(source):
+def page_size(job):
+    return min(250, max(25, int(job.get("page_size", 100))))
+
+
+def _parquet(source, page, size):
     import duckdb
 
     with duckdb.connect(
@@ -166,14 +172,16 @@ def _parquet(source):
     ) as db:
         db.execute("SET allowed_paths = ?", [[str(source)]])
         db.execute("SET enable_external_access = false")
-        query = db.execute("SELECT * FROM read_parquet(?) LIMIT 100", [str(source)])
+        query = db.execute("SELECT * FROM read_parquet(?) LIMIT ? OFFSET ?", [str(source), size + 1, page * size])
         cols = query.description[:40]
         rows = [[str(value)[:256] for value in row[:40]] for row in query.fetchall()]
         return dict(
             headers=[c[0][:120] for c in cols],
-            rows=rows,
+            rows=rows[:size],
+            page_size=size,
+            has_next=len(rows) > size,
             schema=[[c[0], str(c[1])] for c in cols],
-            notice="Up to 100 rows and 40 columns. Cells show up to 256 characters.",
+            notice=f"{size} rows per page, up to 40 columns and 256 characters per cell.",
         )
 
 
@@ -184,7 +192,7 @@ def decode(fd, job):
     if ext in reading.KINDS:
         return reading.decode(fd, ext)
     if ext in routes.KINDS:
-        return routes.decode(fd, ext)
+        return routes.decode(fd, ext, job.get("layer",0), job.get("route_colours", "elevation"))
     for reader in (design_formats, score_formats):
         if ext in reader.KINDS:
             return reader.decode(fd, job["name"])
@@ -196,7 +204,7 @@ def decode(fd, job):
         if kind != "Comic":
             _copy(fd, source)
         if ext == ".parquet":
-            return _parquet(source)
+            return _parquet(source, max(0, int(job.get("page", 0))), page_size(job))
         dest = root / "preview.png"
         doc = dict(headers=["Property", "Value"], rows=[["Format", kind]])
         if ext in DIAGRAMS:

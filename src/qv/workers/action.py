@@ -85,9 +85,10 @@ def structured(source, ext, action):
     if is_yaml or action == "Convert":
         import yaml
     if is_yaml:
-        if any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(source)):
-            raise ValueError("YAML aliases are unsupported for conversion.")
-        doc = yaml.safe_load(source)
+        from qv.documents.structured import load
+
+        documents = list(load(source, "yaml").values())
+        doc = documents if len(documents) > 1 else next(iter(documents), None)
     else:
         doc = json.loads(source)
         json.dumps(doc, allow_nan=False)
@@ -95,8 +96,8 @@ def structured(source, ext, action):
         return b"Valid YAML" if is_yaml else b"Valid JSON"
     compact = action == "Minify"
     if is_yaml != (action == "Convert"):
-        return yaml.safe_dump(
-            doc,
+        return yaml.safe_dump_all(
+            documents if is_yaml else [doc],
             sort_keys=False,
             allow_unicode=True,
             default_flow_style=compact,
@@ -120,7 +121,7 @@ def perform(fd, job):
     if action == "Extract Selected":
         from qv.rendering.renderers import read_archive_member
 
-        return read_archive_member(fd, job["member"], archive_name=job.get("name", ""))
+        return read_archive_member(fd, job["member"], archive_name=job.get("name", ""), password=job.get("password"))
     if action == "Checksum":
         with os.fdopen(os.dup(fd), "rb") as file:
             return ("SHA-256\n" + digest(file)).encode()

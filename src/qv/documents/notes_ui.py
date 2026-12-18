@@ -68,13 +68,21 @@ def local_images(folder, sources):
 class ImageReader(QObject):
     done = Signal(object)
 
-    def __init__(self, folder, sources):
+    def __init__(self, folder, sources, remote=False):
+        from threading import Event
         super().__init__()
         self.folder = folder
         self.sources = sources
+        self.remote = remote
+        self.cancelled = Event()
 
     def run(self):
-        self.done.emit(local_images(self.folder, self.sources))
+        images = local_images(self.folder, self.sources)
+        if self.remote:
+            from qv.documents.remote_images import load
+            images.update(load([src for src in self.sources if src.lower().startswith("https://")], self.cancelled))
+        if not self.cancelled.is_set():
+            self.done.emit(images)
 
 
 class Board(QGraphicsView):
@@ -118,7 +126,7 @@ class Board(QGraphicsView):
                 tag.setPos((start + end) / 2 - tag.boundingRect().center() - QPointF(0, 12))
         self.setSceneRect(self.scene().itemsBoundingRect().adjusted(-20, -20, 20, 20))
         self.auto_fit = True
-        self.sync = window._zoom_bar(shell.status, (1, 800), 100, self.zoom, self.fit)
+        self.sync = window._zoom_bar(shell.zoom, (1, 800), 100, self.zoom, self.fit)
 
     def fit(self):
         self.auto_fit = True
@@ -213,7 +221,7 @@ def show_note(window, path, view, doc, jump):
     else:
         shell.bar.set_stats(
             [
-                ("Words", f"{words:,}"),
+                ("Format", "Markdown"), ("Words", f"{words:,}"),
                 ("Reading Time", f"{max(1, round(words / 230))} min"),
                 ("Tasks", f"{done}/{total}" if total else None),
             ]
@@ -225,6 +233,9 @@ def show_note(window, path, view, doc, jump):
             "Renderer", "Beautiful Mermaid" if "data:image/svg+xml;base64," in doc["html"] else "Source"
         )
     else:
+        insp.kv("Format", "Markdown")
+        insp.kv("Headings", len(toc))
+        insp.kv("Words", f"{words:,}")
         insp.kv("Lines", stats["lines"])
         insp.kv("Encoding", stats["encoding"])
         if stats["images"]:
@@ -299,7 +310,7 @@ def show_note(window, path, view, doc, jump):
         if mode == "Graph" and graph is None:
             graph = _graph(window, shell, Path(path).stem, note)
             stack.addWidget(graph)
-        shell.status.setVisible(mode == "Graph")
+        shell.zoom.setVisible(mode == "Graph")
         stack.setCurrentWidget(graph if mode == "Graph" else tree if mode == "Outline" else view)
 
     shell.mode_changed.connect(switch)

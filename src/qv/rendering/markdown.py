@@ -16,8 +16,45 @@ from qv.rendering.pages import (
 from qv.rendering.text import text_stats
 
 
+READING_THEMES = {
+    "github": ("#ffffff","#1f2328","#1f2328","#59636e","system-ui","#0969da"),
+    "obsidian": ("#222128","#dcd9e7","#c7abff","#a5a1b6","system-ui","#c5a6fc"),
+    "paper": ("#f6edda","#433523","#302013","#715d44","serif","#88512d"),
+    "editorial": ("#fbfaf7","#292824","#8b3424","#625c54","serif","#a33926"),
+    "midnight": ("#111827","#cad6ee","#f0f6ff","#9baac7","system-ui","#88baff"),
+    "terminal": ("#101912","#a6deb0","#d5ffd1","#86b997","monospace","#8ce3a1"),
+}
+
+
+def safe_css(css):
+    import re
+
+    if not isinstance(css, str) or len(css) > 8192:
+        return ""
+    # Imported styles are local visual overrides, never markup or resource loads.
+    if re.search(r"[<>@\\\x00]|/\*|url\s*\(|image-set\s*\(|expression\s*\(", css, re.I):
+        return ""
+    return " ".join(css.splitlines()).strip()
+
+
+def _appearance(theme, code_style, reading):
+    import re
+
+    palette = book_theme(theme)
+    family = "system-ui"
+    accent = "#58a6ff" if QColor_lightness(palette["bg"]) < 128 else "#0969da"
+    if preset := READING_THEMES.get(reading.get("markdown_theme")):
+        bg, fg, head, muted, family, accent = preset
+        palette = dict(bg=bg, fg=fg, head=head, muted=muted)
+    font = reading.get("reading_font","theme")
+    if font != "theme" and re.fullmatch(r"[\w .-]{1,96}",font):
+        family = font
+    style = reading.get("markdown_code", "auto")
+    return palette, family, accent, code_style if style == "auto" else style
+
+
 def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
-                  code_style: str = "native", *, notes=True, siblings=None) -> dict:
+                  code_style: str = "native", *, notes=True, siblings=None, reading=None) -> dict:
     """Render Markdown for WebEngine. The view resolves local artwork separately.
 
     Returns {"html", "toc", "stats"} where toc is [{title, level, id}, ...].
@@ -37,7 +74,11 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
         raise RuntimeError("empty document")
 
     base = text_stats(data, text)
-    palette = book_theme(theme)
+    reading = reading or {}
+    palette, family, accent, code_style = _appearance(theme, code_style, reading)
+    heading = reading.get("reading_headings", 100) / 100
+    custom = safe_css(reading.get("markdown_css"))
+    table = {"grid":"", "simple":"th, td { border-width: 0 0 1px; }"}.get(reading.get("markdown_tables"))
 
     if notes:
         from qv.documents.notes import Note
@@ -59,9 +100,13 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
             continue
         if s.startswith("```") or s.startswith("~~~"):
             fence = s[:3]
+            if name.lower().endswith((".rmd", ".qmd")):
+                line = re.sub(r"^(`{3,}|~{3,})\{([\w+.-]+)[^}]*\}\s*$", r"\1\2", line)
             fixed_lines.append(line)
             prev = line
             continue
+        if name.lower().endswith((".mdx", ".mdc")):
+            line = line.replace("<", "&lt;")
         # GitHub parses Markdown inside disclosures without a markdown attribute.
         line = re.sub(r"^( {0,3}<details(?:\s+open)?)\s*>", r'\1 markdown="1">', line, flags=re.I)
         q_cur = re.match(r"^(\s*(?:>\s*)+)(.*)$", line)
@@ -81,7 +126,7 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
     text_for_md = "\n".join(fixed_lines)
 
     md = markdown.Markdown(
-        extensions=["fenced_code", "tables", "sane_lists", "footnotes", "md_in_html",
+        extensions=["fenced_code", "tables", "sane_lists", "footnotes", "md_in_html", "def_list", "admonition",
                     TocExtension(permalink=False)],
     )
     if notes:
@@ -151,10 +196,13 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
                 pass
         if notes and lang.lower() == "mermaid":
             return note.placeholder("mermaid", raw_code, f'<pre>{_html.escape(raw_code)}</pre>')
+        if reading.get("sample"):
+            return f'<pre class="highlight"><code>{rendered}</code></pre>'
         lang_html = f'<span class="code-lang">{_html.escape(lang)}</span>' if lang else "<span></span>"
         return (
             f'<div class="code-block">'
             f'<div class="code-head">{lang_html}'
+            f'<label><input type="checkbox"> Wrap Lines</label>'
             f'<a class="code-copy" href="quickview-copy:{b64}">Copy</a></div>'
             f'<pre class="highlight"><code>{rendered}</code></pre>'
             f'</div>'
@@ -210,7 +258,8 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
     border = _mix(palette["bg"], palette["muted"], 0.30).name()
     inline_bg = _mix(palette["bg"], palette["muted"], 0.18).name()
     row_alt = _mix(palette["bg"], palette["muted"], 0.08).name()
-    accent = "#58a6ff" if QColor_lightness(palette["bg"]) < 128 else "#0969da"
+    if table is None:
+        table = f"tr:nth-child(even) td {{ background: {row_alt}; }}"
 
     doc_html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -221,11 +270,11 @@ def markdown_html(fd: int, name: str, theme: str = DEFAULT_BOOK_THEME,
 body {{
     margin: 0; padding: clamp(16px, 4vw, 32px);
     background: {palette["bg"]}; color: {palette["fg"]};
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    font-size: 16px; line-height: 1.5;
+    font-family: {family}, sans-serif;
+    font-size: {reading.get("reading_size",16)}px; line-height: {reading.get("reading_leading",150)/100:g};
     word-wrap: break-word;
 }}
-.md-body {{ max-width: 860px; margin: 0 auto; }}
+.md-body {{ max-width: {reading.get("reading_width",860)}px; margin: 0 auto; }}
 .note-embed {{ white-space: pre-wrap; display: block; padding: 12px; border-left: 3px solid {accent}; background: {row_alt}; }}
 .wikilink {{ color: {accent}; }}
 math[display="block"] {{ overflow-x: auto; padding: 0.5em; }}
@@ -234,11 +283,11 @@ h1, h2, h3, h4, h5, h6 {{
     margin: 24px 0 16px;
 }}
 h1, h2 {{ padding-bottom: 0.3em; border-bottom: 1px solid {border}; }}
-h1 {{ font-size: 2em; }}
-h2 {{ font-size: 1.5em; }}
-h3 {{ font-size: 1.25em; }}
+h1 {{ font-size: {2*heading:g}em; }}
+h2 {{ font-size: {1.5*heading:g}em; }}
+h3 {{ font-size: {1.25*heading:g}em; }}
 .md-body > :first-child {{ margin-top: 0; }}
-p, details {{ margin: 0 0 16px; }}
+p, details {{ margin: 0 0 {reading.get("reading_gap",16)}px; }}
 summary {{ cursor: pointer; }}
 details[open] > summary {{ margin-bottom: 16px; }}
 a {{ color: {accent}; text-decoration: underline; text-underline-offset: 0.15em; }}
@@ -279,6 +328,9 @@ code {{
     font-size: 13px; line-height: 1.5; background: transparent;
 }}
 .code-block pre code {{ background: none; padding: 0; font-size: inherit; }}
+.code-block:has(.code-head input:checked) pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
+.admonition {{ border-left: 3px solid {accent}; padding: 8px 16px; background: {row_alt}; }}
+.admonition-title, dt {{ font-weight: 650; }}
 blockquote {{
     margin: 1em 0; padding: 0.35em 1em;
     border-left: 3px solid {palette["muted"]}; color: {palette["muted"]};
@@ -300,10 +352,10 @@ blockquote.alert-warning .alert-title {{ color: #e3b341; }}
 blockquote.alert-caution {{ border-left-color: #f85149; }}
 blockquote.alert-caution .alert-title {{ color: #ff7b72; }}
 .table-wrap {{ overflow-x: auto; margin: 0 0 16px; }}
-table {{ border-collapse: collapse; }}
+table {{ border-collapse: collapse; width: 100%; text-align: left; }}
 th, td {{ padding: 6px 13px; border: 1px solid {border}; }}
 th {{ font-weight: 600; color: {palette["head"]}; }}
-tr:nth-child(even) td {{ background: {row_alt}; }}
+{table}
 kbd {{
     font-family: ui-monospace, monospace; font-size: 0.85em;
     padding: 2px 6px; border: 1px solid {border}; border-radius: 4px;
@@ -313,6 +365,7 @@ kbd {{
 ::-webkit-scrollbar-track {{ background: transparent; }}
 ::-webkit-scrollbar-thumb {{ background: {palette["muted"]}; border-radius: 4px; }}
 {pyg_css}
+{custom}
 </style></head><body><div class="md-body">{body}</div></body></html>"""
 
     plain_words = len(re.sub(r"<[^>]+>", " ", body).split())
@@ -347,7 +400,7 @@ MARKDOWN_MAX_BYTES = 2 * 1024 * 1024
 
 def markdown_pages(fd: int, name: str, page_w: int, max_pages: int,
                    start: int = 0, theme: str = DEFAULT_BOOK_THEME,
-                   scale: float = 1.0, code_style: str = "one-dark"):
+                   scale: float = 1.0, code_style: str = "one-dark", *, reading=None):
     """Yield (info, png_bytes) for a Markdown file, as one continuous strip.
 
     The document is laid out unpaginated and cut into tiles that butt up
@@ -371,11 +424,17 @@ def markdown_pages(fd: int, name: str, page_w: int, max_pages: int,
     base = text_stats(data, text)
 
     page_h = int(page_w * PAGE_RATIO)
-    palette = book_theme(theme)
+    reading = reading or {}
+    palette, family, _, code_style = _appearance(theme, code_style, reading)
     doc = QTextDocument()
-    doc.setDocumentMargin(page_w * 0.06)
+    doc.setDocumentMargin(max(page_w * 0.06, (page_w - reading.get("reading_width", 860))/2))
     font = doc.defaultFont()
-    font.setPointSize(11)
+    if family != "system-ui":
+        font.setFamily(family)
+    if reading:
+        font.setPixelSize(reading.get("reading_size", 16))
+    else:
+        font.setPointSize(11)
     doc.setDefaultFont(font)
     # The GitHub dialect is the one people actually write: tables, task
     # lists, strikethrough, fenced code.
@@ -392,7 +451,7 @@ def markdown_pages(fd: int, name: str, page_w: int, max_pages: int,
         "links": len(re.findall(r"(?<!!)\[[^\]]+\]\(", text)),
         "code_blocks": text.count("```") // 2 + text.count("~~~") // 2,
     }
-    _theme_markdown(doc, palette)
+    _theme_markdown(doc, palette, reading)
     _highlight_markdown_code(doc, code_style)
     _label_markdown_images(doc, palette)
     # setTextWidth, not setPageSize: no page breaks, so nothing is pushed
@@ -596,7 +655,7 @@ def _strip_markdown_html(text: str) -> str:
     return "\n".join(out)
 
 
-def _theme_markdown(doc, palette: dict):
+def _theme_markdown(doc, palette: dict, reading=None):
     """Recolour a parsed Markdown document to the page palette.
 
     setMarkdown builds the document directly rather than through the CSS
@@ -622,6 +681,11 @@ def _theme_markdown(doc, palette: dict):
         fmt = block.blockFormat()
         whole = QTextCursor(block)
         whole.select(QTextCursor.SelectionType.BlockUnderCursor)
+        if reading:
+            fmt.setLineHeight(reading.get("reading_leading",150), QTextBlockFormat.ProportionalHeight.value)
+            if not fmt.nonBreakableLines():
+                fmt.setBottomMargin(reading.get("reading_gap",16))
+            QTextCursor(block).setBlockFormat(fmt)
         if fmt.nonBreakableLines():
             # Fenced code is imported as unbreakable lines, which a page
             # cannot scroll sideways to show: a long line is simply cut off
@@ -633,6 +697,9 @@ def _theme_markdown(doc, palette: dict):
         if fmt.headingLevel():
             heading = QTextCharFormat()
             heading.setForeground(QColor(palette["head"]))
+            if reading and reading.get("reading_headings",100)!=100:
+                factor = {1:2,2:1.5,3:1.25}.get(fmt.headingLevel(),1)
+                heading.setFontPointSize(reading.get("reading_size",16)*0.75*factor*reading["reading_headings"]/100)
             whole.mergeCharFormat(heading)
         elif fmt.leftMargin() > 0 and block.textList() is None:
             # An indented block that is not a list item is a blockquote —

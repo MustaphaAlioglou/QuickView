@@ -27,6 +27,9 @@ def kind_for(window):
         return None
     kinds = {window.classify(p)[0] for p in window.selection}
     if kinds == {"json"}:
+        if any(os.path.splitext(p)[1].lower() in (".yaml", ".yml", ".xml", ".csproj", ".opml")
+               for p in window.selection):
+            return "text"
         return "json"
     if kinds <= {"text", "json", "csv", "markdown", "html"}:
         return "text"

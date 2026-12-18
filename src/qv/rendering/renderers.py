@@ -593,7 +593,7 @@ def _shiki_spans(text, languages, theme):
 
 
 def highlight_text(source, name: str, limit: int, style_name: str = "one-dark",
-                   *, shiki_theme=None, on_preview=None, excerpt=False) -> dict:
+                   *, shiki_theme=None, on_preview=None, excerpt=False, language=None, styles=None) -> dict:
     """Read a text file and return it with colour spans for its syntax.
 
     Returns {"text", "truncated", "spans", "styles", "lexer"}. `spans` is a
@@ -656,24 +656,36 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark",
     # regex surface. ensurenl=False keeps the text identical to what the
     # daemon shows, so the offsets below stay valid.
     try:
-        lexer = get_lexer_for_filename(name, ensurenl=False, stripnl=False)
+        if language:
+            lexer = get_lexer_by_name(language, ensurenl=False, stripnl=False)
+        else:
+            lexer = get_lexer_for_filename(name, ensurenl=False, stripnl=False)
+        out["match"] = "Open As" if language else "Filename"
     except ClassNotFound:
         # No usable extension — a personal script like ~/bin/deploy. The
         # text is already read and decoded above, so its `#!` line costs
         # nothing to consult. An extension Pygments *does* know always
         # wins; this only fills the gap where there is none.
         lexer = _shebang_lexer(text)
+        out["match"] = "Interpreter" if lexer else "File Rule"
         if lexer is None:
             lower = name.lower()
             alias = {
                 "cts": "ts", "command": "bash", "env": "bash", "jsonc": "json",
                 "xcstrings": "json", "har": "json",
+                "tfvars": "terraform", "csproj": "xml", "opml": "xml",
+                "otio": "json", "code-workspace": "json", "glsl": "glsl",
+                "metal": "cpp", "svelte": "html",
                 "make": "make", "dockerfile": "docker", "gitignore": "bash",
                 "gitattributes": "bash", "editorconfig": "ini", "xcconfig": "ini",
                 "strings": "objective-c", "stringsdict": "xml", "entitlements": "xml",
                 "plist": "xml", "conf": "ini", "profile": "ini",
             }.get(ext)
-            if lower == ".profile" or lower.startswith(".env."):
+            if lower == "cargo.lock":
+                alias = "toml"
+            elif lower == "podfile":
+                alias = "ruby"
+            elif lower in (".profile", ".envrc") or lower.startswith(".env."):
                 alias = "bash"
             elif lower.endswith("rc") or lower in ("kdeglobals", ".gitconfig", "mimeapps.list"):
                 alias = "ini"
@@ -695,7 +707,7 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark",
             else:
                 return out
     try:
-        style = get_style_by_name(style_name)
+        style = get_style_by_name((styles or {}).get(lexer.name, style_name))
     except ClassNotFound:
         return out  # a style name that does not exist
 
@@ -766,7 +778,7 @@ def highlight_text(source, name: str, limit: int, style_name: str = "one-dark",
     if shiki_theme:
         if on_preview:
             on_preview({**out, "spans": [], "styles": [], "engine": "pending"})
-        colours = _shiki_spans(text, [*lexer.aliases, ext], shiki_theme)
+        colours = _shiki_spans(text, lexer.aliases if language else [*lexer.aliases, ext], shiki_theme)
         if colours and colours.get("spans") and colours.get("styles"):
             out["spans"], out["styles"] = colours["spans"], colours["styles"]
             out["engine"] = "Shiki"
@@ -797,7 +809,7 @@ def _check_empty_tar(tf, fh):
             raise tarfile.ReadError("incomplete or nonzero TAR padding")
 
 
-def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> dict:
+def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES, *, password=None) -> dict:
     """List an archive's entries without extracting anything.
 
     Reads headers only — no member is ever decompressed — so an archive that
@@ -821,11 +833,30 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
     if os.path.splitext(name)[1].lower() in DISK_IMAGES:
         return _list_external(fd, out, max_entries)
 
+    if name.lower().endswith(".tar.lz4"):
+        try:
+            import libarchive
+        except (ImportError, OSError):
+            return _list_external(fd, out, max_entries)
+        os.lseek(fd, 0, os.SEEK_SET)
+        with libarchive.fd_reader(fd, "tar", "lz4") as archive:
+            for entry in archive:
+                if len(out["entries"]) == max_entries:
+                    out.update(truncated=True, count_exact=False)
+                    break
+                if isinstance(entry.pathname, str):
+                    out["entries"].append([entry.pathname, entry.size, int(entry.isdir)])
+                    out["total"] += entry.size or 0
+        out.update(count=len(out["entries"]), tool="libarchive", format="TAR", method="LZ4")
+        return out
+
     with _rewound(fd) as fh:
         if zipfile.is_zipfile(fh):
             fh.seek(0)
             with zipfile.ZipFile(fh) as zf:
                 infos = zf.infolist()
+                out["legacy_names"] = [i.filename for i in infos[:max_entries]
+                                       if not i.flag_bits & 0x800 and not i.filename.isascii()]
                 out["tool"] = "zipfile"
                 out["format"] = "ZIP"
                 methods = {i.compress_type for i in infos if not i.is_dir()}
@@ -881,24 +912,39 @@ def list_archive(fd: int, name: str, max_entries: int = ARCHIVE_MAX_ENTRIES) -> 
                        tool=codec.__name__, format=fmt)
             return out
 
-    return _list_external(fd, out, max_entries)
+    return _list_external(fd, out, max_entries, password)
 
 
-def _list_external(fd, out, max_entries):
+def _send_password(proc, password):
+    # 7z accepts a single line on stdin. Never expose it in argv or the environment.
+    if not proc.stdin:
+        return
+    try:
+        with proc.stdin:
+            proc.stdin.write(password.encode() + b"\n")
+    except BrokenPipeError:
+        pass
+
+
+def _list_external(fd, out, max_entries, password=None):
     import os
     import subprocess
     from threading import Timer
 
     for tool, args in ARCHIVE_TOOLS:
+        if password and not tool.endswith("7z"):
+            continue
         if not os.path.exists(tool):
             continue
         os.lseek(fd, 0, os.SEEK_SET)
         try:
             with subprocess.Popen(
                 [tool] + args + ["/dev/fd/%d" % fd],
+                stdin=subprocess.PIPE if password else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 pass_fds=(fd,),
             ) as proc:
+                _send_password(proc, password)
                 # Disk images can contain millions of files. Cap the raw
                 # listing as well as the model sent to the preview.
                 watchdog = Timer(15, proc.kill)
@@ -915,6 +961,8 @@ def _list_external(fd, out, max_entries):
         except (OSError, subprocess.SubprocessError):
             continue
         if (proc.returncode != 0 and not capped) or not data:
+            if tool.endswith("7z") and b"Enter password" in data:
+                return dict(out, locked=True, tool="7z")
             continue  # encrypted, corrupt, or a format this tool refuses
         names = _parse_listing(tool, data)
         if not names:
@@ -937,13 +985,13 @@ def _list_external(fd, out, max_entries):
 # through /dev/fd like the listing; "--" keeps a member named "-x" a name.
 ARCHIVE_EXTRACTORS = (
     ("/usr/bin/bsdtar", lambda src, name: ["-xOf", src, "--", name]),
-    ("/usr/bin/7z", lambda src, name: ["x", "-so", "-y", src, "--", name]),
+    ("/usr/bin/7z", lambda src, name: ["x", "-so", "-y", "-spd", src, "--", name]),
     ("/usr/bin/unrar", lambda src, name: ["p", "-inul", "-y", src, name]),
 )
 
 
 def read_archive_member(fd: int, member: str,
-                        limit: int = ARCHIVE_MEMBER_MAX, *, archive_name="") -> bytes:
+                        limit: int = ARCHIVE_MEMBER_MAX, *, archive_name="", password=None) -> bytes:
     """The bytes of one archive member, for previewing it on its own.
 
     Nothing is written anywhere in here: the jail has no filesystem to
@@ -965,6 +1013,26 @@ def read_archive_member(fd: int, member: str,
             raise RuntimeError("member is too large to preview")
         return data
 
+    def read_native():
+        import libarchive
+        os.lseek(fd, 0, os.SEEK_SET)
+        with libarchive.fd_reader(fd, passphrase=password) as archive:
+            for entry in archive:
+                if entry.pathname != member or not entry.isfile or entry.linkpath:
+                    continue
+                data = bytearray()
+                for block in entry.get_blocks():
+                    if len(block) + len(data) > limit:
+                        raise RuntimeError("member is too large to preview")
+                    data.extend(block)
+                return bytes(data)
+        raise RuntimeError("No readable member")
+
+    if archive_name.lower().endswith(".tar.lz4"):
+        try:
+            return read_native()
+        except (ImportError, OSError):
+            return _extract_external(fd, member, capped)
     if os.path.splitext(archive_name)[1].lower() in DISK_IMAGES:
         return _extract_external(fd, member, capped)
 
@@ -972,8 +1040,15 @@ def read_archive_member(fd: int, member: str,
         if zipfile.is_zipfile(fh):
             fh.seek(0)
             with zipfile.ZipFile(fh) as zf:
-                with zf.open(member) as src:
-                    return capped(src)
+                try:
+                    with zf.open(member, pwd=password.encode() if password else None) as src:
+                        return capped(src)
+                except NotImplementedError:
+                    return read_native()
+        if password:
+            if os.path.exists("/usr/bin/7z"):
+                return _extract_external(fd, member, capped, password)
+            return read_native()
         fh.seek(0)
         try:
             with tarfile.open(fileobj=fh, mode="r:*") as tf:
@@ -995,29 +1070,35 @@ def read_archive_member(fd: int, member: str,
     return _extract_external(fd, member, capped)
 
 
-def _extract_external(fd, member, capped):
+def _extract_external(fd, member, capped, password=None):
     import os
     import subprocess
 
     for tool, argv in ARCHIVE_EXTRACTORS:
+        if password and not tool.endswith("7z"):
+            continue
         if not os.path.exists(tool):
             continue
         os.lseek(fd, 0, os.SEEK_SET)
         try:
             proc = subprocess.Popen(
                 [tool] + argv("/dev/fd/%d" % fd, member),
+                stdin=subprocess.PIPE if password else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 pass_fds=(fd,),
             )
         except OSError:
             continue
         try:
+            _send_password(proc, password)
             with proc.stdout:
                 data = capped(proc.stdout)
-        finally:
-            proc.kill()
             proc.wait()
-        if data or proc.returncode == 0:
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if proc.returncode == 0:
             return data
     raise RuntimeError("no extractor could read this member")
 
@@ -1059,8 +1140,10 @@ def _array_header(fh):
 
 def _binary_header(fh, ext):
     import json
-    import struct
+    import os
     import zipfile
+
+    from qv.documents import tensors
 
     if ext == "npy":
         return _array_header(fh)
@@ -1079,37 +1162,12 @@ def _binary_header(fh, ext):
         header = json.loads(fh.read(length))
         if not isinstance(header, dict):
             raise ValueError("Invalid tensor header")
-        return {"Tensor Count": len(header) - ("__metadata__" in header), "Header": header}
-
-    magic, version, tensors, fields = struct.unpack("<4sIQQ", fh.read(24))
-    if magic != b"GGUF" or version not in (2, 3):
-        raise ValueError("Unsupported GGUF header")
-    def string():
-        length, = struct.unpack("<Q", fh.read(8))
-        if length > 65536:
-            raise ValueError("GGUF metadata string too long")
-        return fh.read(length).decode("utf-8", "replace")
-
-    meta = {}
-    types = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i",
-             6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
-    # Token arrays can dwarf the other metadata. Only inspect leading scalars.
-    for _ in range(min(fields, 64)):
-        key = string()
-        kind, = struct.unpack("<I", fh.read(4))
-        if kind == 8:
-            meta[key] = string()
-        elif kind in types:
-            fmt = "<" + types[kind]
-            meta[key], = struct.unpack(fmt, fh.read(struct.calcsize(fmt)))
-        else:
-            break
-    return {"Version": version, "Tensors": tensors, "Metadata Fields": fields,
-            "Metadata Preview": meta}
+        return tensors.safetensors(header, os.fstat(fh.fileno()).st_size - 8 - length)
+    return tensors.gguf(fh, JSON_MAX_BYTES)
 
 
 def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
-              max_nodes: int = JSON_MAX_NODES, name: str = "") -> dict:
+              max_nodes: int = JSON_MAX_NODES, name: str = "", route_colours="elevation") -> dict:
     """A JSON document as a bounded tree plus counts, for the tree view.
 
     A node is [type, key, value, child_count, children]: value is the
@@ -1142,7 +1200,11 @@ def json_tree(fd: int, limit: int = JSON_MAX_BYTES,
     except RecursionError:
         return {"valid": False, "error": "nested too deeply to read"}
 
-    return structured.enhance(doc, ext, _value_tree(doc, max_nodes))
+    result = structured.enhance(doc, ext, _value_tree(doc, max_nodes), route_colours)
+    result["split_source"] = text[:128001]
+    if ext == "har":
+        result["sensitive_source"] = True
+    return result
 
 
 def _value_tree(doc, max_nodes):
@@ -1225,7 +1287,7 @@ def table_delimiter(name, sample):
     import csv
     import os
     ext = os.path.splitext(name)[1].lower()
-    delimiter = {".tsv": "\t", ".tab": "\t", ".psv": "|"}.get(ext)
+    delimiter = {".tsv": "\t", ".tab": "\t", ".psv": "|", ".ssv": ";"}.get(ext)
     if delimiter is None:
         try:
             delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
@@ -1297,7 +1359,7 @@ def delimited_table(fd: int, name: str) -> dict:
     return {"delimiter": _DELIMITER_NAMES.get(delimiter, repr(delimiter)),
             "header": header, "names": names, "rows": body,
             "row_count": data_rows, "truncated": data_rows > len(body) or clipped,
-            "columns": columns}
+            "columns": columns, "split_source": text[:128001]}
 
 
 def _number(cell: str):
@@ -1334,8 +1396,9 @@ def _column_stats(cells: list) -> dict:
     if not filled:
         out["type"] = "Empty"
         return out
+    import math
     numbers = [_number(c) for c in filled]
-    if all(n is not None for n in numbers):
+    if all(n is not None and abs(n) <= 1e300 and math.isfinite(n) for n in numbers):
         is_int = all(isinstance(n, int) for n in numbers)
         out["type"] = "Integer" if is_int else "Decimal"
         values = [float(n) for n in numbers]
@@ -1653,7 +1716,35 @@ def image_metadata(fd: int, name: str) -> dict:
     return out
 
 
-def folder_thumbs(dir_fd: int, names: list, size: int, quality=JPEG_QUALITY):
+def _folder_cover(fd, size, quality):
+    """Sample up to four regular photos from the first 128 directory entries."""
+    import os
+    from itertools import islice
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage, QPainter
+
+    with os.scandir(fd) as entries:
+        names = sorted(e.name for e in islice(entries, 128)
+                       if not e.name.startswith(".") and e.name.lower().endswith(
+                           (".png", ".webp", ".jpg", ".jpeg", ".gif", ".avif", ".heic"))
+                       and e.is_file(follow_symlinks=False))[:4]
+    images = [QImage.fromData(blob) for blob in folder_thumbs(fd, names, size // 2, quality) if blob]
+    if not images:
+        return None
+    canvas = QImage(size, size, QImage.Format_ARGB32)
+    canvas.fill(Qt.transparent)
+    painter = QPainter(canvas)
+    side = size if len(images) == 1 else size // 2 - 1
+    for i, img in enumerate(images):
+        edge = min(img.width(), img.height())
+        crop = img.copy((img.width() - edge) // 2, (img.height() - edge) // 2, edge, edge)
+        painter.drawImage((i % 2) * (side + 2), (i // 2) * (side + 2),
+                          crop.scaled(side, side, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+    painter.end()
+    return encode_cached(canvas, quality)
+
+
+def folder_thumbs(dir_fd: int, names: list, size: int, quality=JPEG_QUALITY, *, covers=False):
     """Yield an encoded thumbnail (or None) for each name in a folder.
 
     The worker is given the folder as a descriptor and nothing else, so it
@@ -1680,6 +1771,12 @@ def folder_thumbs(dir_fd: int, names: list, size: int, quality=JPEG_QUALITY):
             continue
         try:
             st = os.fstat(fd)
+            if covers and stat.S_ISDIR(st.st_mode):
+                try:
+                    yield _folder_cover(fd, size, quality)
+                except OSError:
+                    yield None
+                continue
             if not stat.S_ISREG(st.st_mode) or st.st_size > FOLDER_THUMB_MAX_BYTES:
                 yield None
                 continue

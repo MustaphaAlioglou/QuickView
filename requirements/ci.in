@@ -7,3 +7,12 @@ pypdf>=5
 json5
 docutils
 pylatexenc
+laspy>=2.5
+lazrs>=0.8
+shapely>=2
+bencode2
+bibtexparser>=2,<3
+duckdb>=1.2
+libarchive-c
+tomli ; python_version < "3.11"
+polib>=1.2,<2

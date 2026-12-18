@@ -12,8 +12,8 @@ import tempfile
 from xml.etree import ElementTree as ET
 
 from PySide6.QtCore import Qt, QDir, QEvent, QProcess, QTemporaryDir, QTimer, QSize, QUrl
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence,
-                           QPalette, QPixmap, QShortcut, QTextCharFormat, QTextCursor)
+from PySide6.QtGui import (QColor, QDesktopServices, QFontDatabase, QIcon, QKeySequence,
+                           QPalette, QPixmap, QShortcut, QTextCursor)
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QFormLayout,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -25,6 +25,7 @@ if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from qv.app import profiles
 from qv.desktop import code_themes
 from qv.desktop import config
 from qv.artcraft import craft
@@ -188,6 +189,7 @@ class Settings(QDialog):
             self.results.itemClicked.connect(self.open_result)
             self.search.installEventFilter(self)
             self.results.installEventFilter(self)
+            self.nav.viewport().installEventFilter(self)
             QShortcut(QKeySequence.Find, self, activated=self.search.setFocus)
         sidebar.addWidget(self.nav)
 
@@ -215,10 +217,15 @@ class Settings(QDialog):
         if setup:
             self.setup_pages()
         else:
+            profiles.page(self, note)
+            self.preference_pages()
             self.renderer_pages()
             self.engine_fields(self.page("Engines", "engines", "Preview Engines"))
             self.view_pages()
+            self.data_page()
             self.code_page()
+            from qv.app import reading_settings
+            reading_settings.markdown_page(self, note)
             self.actions_page()
             self.performance_page()
             self.diagnostics_page()
@@ -256,6 +263,8 @@ class Settings(QDialog):
                     field.valueChanged.connect(self.update_pending)
                 elif isinstance(field, QKeySequenceEdit):
                     field.keySequenceChanged.connect(self.update_pending)
+                elif isinstance(field, QLineEdit):
+                    field.textChanged.connect(self.update_pending)
                 else:
                     field.currentIndexChanged.connect(self.update_pending)
             self.action_list.itemChanged.connect(self.update_pending)
@@ -266,6 +275,12 @@ class Settings(QDialog):
         self.apply_palette()
         for key in ("panel_theme", "accent"):
             self.fields[key].currentIndexChanged.connect(self.apply_palette)
+        if not setup:
+            for key in ("high_contrast", "large_controls"):
+                self.fields[key].toggled.connect(self.apply_palette)
+            for key in ("global_font", "density"):
+                self.fields[key].currentIndexChanged.connect(self.apply_palette)
+            self.fields["ui_scale"].valueChanged.connect(self.apply_palette)
         self.nav.currentRowChanged.connect(self.switch)
         self.nav.setCurrentRow(0)
 
@@ -273,7 +288,7 @@ class Settings(QDialog):
         try:
             count = len(self.changes())
         except ValueError as error:
-            self.pending.setText("Check Shortcuts")
+            self.pending.setText("Check Shortcuts" if "shortcut" in str(error).lower() or "assigned" in str(error) else "Check Settings")
             self.status.setText(str(error))
             return
         count += sum((self.selection() != self.initial, self.key.currentData() != self.state["shortcut"],
@@ -292,19 +307,25 @@ class Settings(QDialog):
             if config._SETTINGS[key][3] in os.environ:
                 continue
             value = config._SETTINGS[key][2]
-            if isinstance(widget, QSpinBox):
-                widget.setValue(value)
-            elif isinstance(widget, QCheckBox):
-                widget.setChecked(value in ("on", 1))
-            elif isinstance(widget, QKeySequenceEdit):
-                widget.setKeySequence(QKeySequence(value))
-            elif (index := widget.findData(value)) >= 0:
-                widget.setCurrentIndex(index)
+            profiles.set_field(widget, value)
 
     def apply_palette(self):
         c = self.colours()
         self.control_colours = c
-        self.setStyleSheet(settings_ui.STYLE.substitute(c, icons=theme.ICONS.as_posix()) + theme.SCROLLBARS.substitute(c))
+        style = settings_ui.STYLE.substitute(c, icons=theme.ICONS.as_posix()) + theme.SCROLLBARS.substitute(c)
+        if not self.setup:
+            values = {key: self.fields[key].currentData() for key in ("density", "global_font", "large_controls")}
+            values["ui_scale"] = self.fields["ui_scale"].value()
+            self.setFont(theme.interface_font(values))
+            if values["large_controls"] != "on":
+                style += "QListWidget#nav::item { min-height: 18px; padding: 0 8px; }"
+            style = theme.interface_style(style, values)
+            size = QSize(52, 32) if values["large_controls"] == "on" else QSize(42, 26)
+            for switch in self.findChildren(settings_ui.Switch):
+                switch.setFixedSize(size)
+            self.preview_panel()
+            self.preview_toolbar()
+        self.setStyleSheet(style)
         self.reset.setIcon(theme.icon("rotate-ccw", c["text_faint"]))
         if not self.setup:
             self.search_icon.setIcon(theme.icon("search", c["text_faint"]))
@@ -325,7 +346,10 @@ class Settings(QDialog):
             if query in title.casefold():
                 item = QListWidgetItem(title, self.results)
                 item.setData(Qt.UserRole, (i, self.nav))
-            for widget in page.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+            widgets = page.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
+            if self.code_options in widgets:
+                widgets.extend(self.code_options.findChildren(QWidget, options=Qt.FindDirectChildrenOnly))
+            for widget in widgets:
                 if isinstance(widget, QLabel) and widget.buddy():
                     label, target = widget.text().replace("&&", "&"), widget.buddy()
                 elif isinstance(widget, (QCheckBox, QPushButton)) and not isinstance(widget, settings_ui.Switch):
@@ -347,11 +371,16 @@ class Settings(QDialog):
             index, target = match
             self.search.clear()
             self.nav.setCurrentRow(index)
+            if self.code_options.isAncestorOf(target):
+                self.advanced_code.setChecked(True)
             target.setFocus(Qt.ShortcutFocusReason)
             if target is not self.nav:
                 self.pages.currentWidget().ensureWidgetVisible(target)
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize and obj is self.nav.viewport() and self.nav.count():
+            size = min(30, max(18, obj.height() // self.nav.count() - 5))
+            self.nav.setIconSize(QSize(size, size))
         if event.type() == QEvent.KeyPress:
             if event.key() == Qt.Key_Escape and self.search.text():
                 self.search.clear()
@@ -487,6 +516,9 @@ class Settings(QDialog):
         self.field(form, "close_on_blur", "Close When Inactive")
         self.field(form, "live_reload", "Live Reload")
         self.field(form, "follow_dolphin", "Follow Dolphin")
+        self.field(form, "reading_position", "Resume Reading", [
+            ("Off", "off"), ("This Session", "on"), ("Across Launches", "persist")])
+        page.addWidget(note("Across Launches saves up to 40 reading positions without file paths."))
         page.addWidget(note("Browse with the arrow keys. Pin Window keeps the preview open when you switch apps."))
         self.follow_status = note("")
         page.addWidget(self.follow_status)
@@ -500,7 +532,7 @@ class Settings(QDialog):
 
     def check_privacy(self):
         private = self.fields["privacy_mode"].currentData() == "on"
-        for key in ("preview_history", "preview_cache", "log_level"):
+        for key in ("preview_history", "reading_position", "preview_cache", "log_level", "markdown_remote"):
             if key in self.fields:
                 self.fields[key].setEnabled(not private and config._SETTINGS[key][3] not in os.environ)
         if hasattr(self, "log"):
@@ -872,8 +904,11 @@ class Settings(QDialog):
 
     def colours(self):
         key = self.fields["panel_theme"].currentData()
-        return theme.load(self.staged_themes.get(key, key), QApplication.palette(),
-                          self.fields["accent"].currentData())
+        colours = theme.load(self.staged_themes.get(key, key), QApplication.palette(),
+                             self.fields["accent"].currentData())
+        if "high_contrast" in self.fields and self.fields["high_contrast"].isChecked():
+            theme.contrast(colours)
+        return colours
 
     def preview_panel(self):
         c = self.colours()
@@ -896,7 +931,11 @@ class Settings(QDialog):
         zoom.setSuffix("%")
         zoom.setSpecialValueText("Fit")
         self.field(form, "image_background", "Background")
+        form = self.pairs(page, "Checkerboard")
+        self.field(form, "checker_theme", "Colours")
+        self.field(form, "checker_size", "Square Size").setSuffix(" px")
         form = self.pairs(page, "Details")
+        self.field(form, "image_overlay", "Fullscreen Overlay")
         self.field(form, "image_filmstrip", "Filmstrip")
         self.field(form, "image_metadata", "Metadata")
         page.addWidget(note("The filmstrip shows nearby images. Metadata adds camera and file details to the sidebar."))
@@ -909,17 +948,75 @@ class Settings(QDialog):
         for key, label in [("media_autoplay", "Autoplay"), ("media_loop", "Loop"),
                            ("media_artwork", "Album Artwork"), ("media_subtitles", "Embedded Subtitles")]:
             self.field(form, key, label)
+        self.field(form, "audio_waveform", "Audio Waveform")
+        self.field(form, "video_thumbnails", "Hover Frames")
+        self.field(form, "artwork_blur", "Artwork Blur").setSpecialValueText("Off")
+        form = self.pairs(page, "Storyboard")
+        self.field(form, "storyboard_columns", "Grid Size").setSuffix(" across")
+        interval = self.field(form, "storyboard_interval", "Frame Interval")
+        interval.setSuffix(" s")
+        interval.setSpecialValueText("Auto")
+        page.addWidget(note("Auto samples the full video. A fixed interval starts at the beginning and fills one square grid."))
         self.section(page, "Test Preview")
         self.samples_row(page, "Audio")
+        form = self.pairs(page, "Subtitle Appearance")
+        size = self.field(form, "subtitle_size", "Font Size")
+        size.setSuffix(" px")
+        colour = self.field(form, "subtitle_colour", "Colour")
+        opacity = self.field(form, "subtitle_opacity", "Background")
+        opacity.setSuffix("%")
+        sample = QLabel("A sample subtitle")
+        sample.setObjectName("subtitleSample")
+        sample.setAlignment(Qt.AlignCenter)
+        page.addWidget(sample)
+
+        def preview():
+            from qv.media.tools import subtitle_style
+            sample.setStyleSheet(subtitle_style(size.value(), colour.currentData(), opacity.value()))
+
+        size.valueChanged.connect(preview)
+        opacity.valueChanged.connect(preview)
+        colour.currentIndexChanged.connect(preview)
+        preview()
+        form = self.pairs(page, "Subtitle Checks")
+        self.field(form, "subtitle_cps", "Reading Speed").setSuffix(" chars/s")
+        self.field(form, "subtitle_gap", "Long Gap").setSuffix(" s")
         page = self.page("Folders", "folders", "Folders")
         form = self.form(page, "Layout")
         self.field(form, "folder_mode", "View")
         self.field(form, "folder_zoom", "Initial Zoom").setSuffix("%")
         self.field(form, "folder_sort", "Sort By")
         self.field(form, "show_hidden", "Show Hidden Files")
+        self.field(form, "dim_hidden", "Dim Hidden Files")
         self.field(form, "hover_previews", "Hover Previews")
+        self.field(form, "folder_preview", "Selection Preview")
+        form = self.pairs(page, "Gallery")
+        self.field(form, "folder_labels", "Thumbnail Labels",
+                   [("Name", "name"), ("Name + Size", "size"), ("Name + Date", "modified"), ("None", "none")])
+        self.field(form, "slideshow_seconds", "Slideshow Delay").setSuffix(" s")
+        self.field(form, "folder_badges", "File Badges")
+        self.field(form, "folder_covers", "Folder Mosaics")
+        self.field(form, "folder_git", "Git Badges")
+        self.field(form, "folder_remember", "Remember Layouts")
+        page.addWidget(note("Press F5 in a folder to start or pause a slideshow. Remembered layouts include view and zoom."))
+        page.addWidget(note("Auto uses Grid when most files are images and List otherwise."))
         self.section(page, "Test Preview")
         self.samples_row(page, "Folder")
+
+    def data_page(self):
+        page = self.page("Data", "data", "Data and 3D")
+        form = self.form(page, "Tables and Trees")
+        self.field(form, "data_view", "Default Data View", [("Rendered", "table"), ("Split With Source", "split")])
+        self.field(form, "data_page_size", "Database Page Size").setSuffix(" rows")
+        self.field(form, "data_numbers", "Number Format")
+        self.field(form, "data_colours", "Heatmap Colours")
+        self.field(form, "data_freeze", "Frozen Columns")
+        self.field(form, "data_depth", "Colour Nested Keys")
+        page.addWidget(note("Formatting leaves copied values unchanged. Database sorting covers the current page."))
+        form = self.form(page, "Maps and 3D")
+        self.field(form, "route_colours", "Track Colours")
+        self.field(form, "model_light", "Lighting")
+        self.field(form, "model_background", "Background")
 
     def code_page(self):
         page = self.page("Code", "code", "Code")
@@ -969,12 +1066,17 @@ class Settings(QDialog):
         self.field(editor, "code_indent", "Tab Width")
         self.field(editor, "code_wrap", "Wrap Lines")
         self.field(editor, "code_minimap", "Minimap")
+        self.field(editor, "code_sticky", "Pin Current Scope")
+        self.field(editor, "code_gutter_changes", "Git Markers")
+        self.field(editor, "log_latest", "Latest Logs First")
         self.section(page, "Preview")
         self.code_sample = QPlainTextEdit()
         self.code_sample.setAccessibleName("Code Preview")
         self.code_sample.setReadOnly(True)
         self.code_sample.setFixedHeight(112)
         page.addWidget(self.code_sample)
+        from qv.app import reading_settings
+        reading_settings.code_options(self, page, sorted(styles))
         page.addStretch()
         self.fields["code_wrap"].toggled.connect(self.preview_code)
         for name in ("code_font", "code_style", "shiki_theme", "highlighter"):
@@ -1019,9 +1121,7 @@ class Settings(QDialog):
     def preview_code(self):
         from qv.rendering.renderers import highlight_text
         sample, c = self.code_sample, self.colours()
-        font = QFont(self.fields["code_font"].currentData())
-        font.setPixelSize(self.fields["code_size"].value())
-        sample.setFont(font)
+        from qv.app import reading_settings
         wrap = self.fields["code_wrap"].currentData() == "on"
         sample.setLineWrapMode(QPlainTextEdit.WidgetWidth if wrap else QPlainTextEdit.NoWrap)
         sample.setStyleSheet("QPlainTextEdit { padding: 10px; }")
@@ -1029,18 +1129,8 @@ class Settings(QDialog):
         code = CODE.replace("    ", " " * self.fields["code_indent"].value())
         sample.setPlainText(code)
 
-        def paint(result):
-            cursor = QTextCursor(sample.document())
-            cursor.select(QTextCursor.Document)
-            cursor.setCharFormat(QTextCharFormat())
-            for start, length, index in result.get("spans", []):
-                colour = QTextCharFormat()
-                colour.setForeground(QColor(result["styles"][index]))
-                cursor.setPosition(start)
-                cursor.setPosition(start + length, QTextCursor.KeepAnchor)
-                cursor.setCharFormat(colour)
-
-        paint(highlight_text(BytesIO(code.encode()), "demo.py", 1024, self.fields["code_style"].currentData()))
+        style = reading_settings.sample_code(self, code, QColor(c["bg"]).lightness() < 128)
+        reading_settings.paint(sample, highlight_text(BytesIO(code.encode()), "demo.py", 1024, style))
         if self.sample_job:
             self.sample_job.kill()
         if (self.fields["highlighter"].currentData() != "shiki" or
@@ -1063,7 +1153,7 @@ class Settings(QDialog):
                 self.sample_job = None
                 if not rc:
                     try:
-                        paint(json.loads(bytes(job.readAllStandardOutput())))
+                        reading_settings.paint(sample, json.loads(bytes(job.readAllStandardOutput())))
                         sample.setStyleSheet(sample.styleSheet() + code_themes.editor_style(name))
                     except (ValueError, KeyError, IndexError):
                         pass
@@ -1125,6 +1215,7 @@ class Settings(QDialog):
                 item = QListWidgetItem(name, self.action_list)
                 item.setCheckState(Qt.Unchecked if name in hidden else Qt.Checked)
                 item.setFlags(item.flags() & ~Qt.ItemIsDropEnabled)
+        self.populate_actions = populate
         populate(self.original_order, disabled)
         reset.clicked.connect(lambda: populate(LABELS, []))
         if any(config._SETTINGS[key][3] in os.environ for key in ("action_order", "disabled_actions")):
@@ -1133,6 +1224,81 @@ class Settings(QDialog):
             page.addWidget(note("An environment variable overrides sidebar actions."))
         update_buttons()
 
+    def preview_toolbar(self):
+        from qv.preview import layout, views
+        values = {k: self.fields[k].currentData() for k in ("density", "show_icons", "metadata", "format_accents")}
+        colours = self.colours()
+        if values["format_accents"] == "on" and not self.fields["high_contrast"].isChecked():
+            colours["accent"] = layout.COLOURS["image"]
+        bar = self.layout_sample
+        bar.setStyleSheet(views.STYLE.substitute(colours))
+        bar.configure(values, colours)
+        bar._icon.setPixmap(layout.format_icon("image", colours).pixmap(18))
+        bar.set_stats([("Dimensions", "2400 × 1600"), ("Format", "JPEG"), ("Size", "1.8 MiB")])
+
+    def preference_pages(self):
+        from qv.preview import views
+        page = self.page("Layouts", "layouts", "Preview Layouts")
+        self.layout_sample = views.InfoBar("image-x-generic")
+        page.addWidget(self.layout_sample)
+        form = self.pairs(page, "Window")
+        self.field(form, "inspector_open", "Show Inspector")
+        self.field(form, "remember_layout", "Remember Sizes")
+        self.field(form, "reading_mode", "Focus on Reading")
+        self.field(form, "panel_shadow", "Panel Shadow")
+        self.field(form, "opacity", "Opacity").setSuffix("%")
+        self.field(form, "animation_ms", "View Transition").setSuffix(" ms")
+        page.addWidget(note("Drag the inspector divider or the panel’s bottom right corner. Remember Sizes keeps both widths and panel height by preview type for this session."))
+        form = self.pairs(page, "Toolbar")
+        self.field(form, "metadata", "Metadata")
+        self.field(form, "format_accents", "Format Accents")
+        self.field(form, "show_icons", "Format Icons")
+        self.field(form, "density", "Density")
+        self.fields["metadata"].currentIndexChanged.connect(self.preview_toolbar)
+        for key in ("show_icons", "format_accents"):
+            self.fields[key].toggled.connect(self.preview_toolbar)
+        page.addWidget(note("Focus on Reading hides controls on documents. Toggle Focus Mode in Options to bring them back."))
+        self.samples_row(page)
+        page = self.page("Accessibility", "accessibility", "Typography and Accessibility")
+        form = self.form(page, "Interface")
+        self.field(form, "global_font", "Interface Font", [("System", "system"), *QFontDatabase.families()])
+        self.field(form, "ui_scale", "Interface Scale").setSuffix("%")
+        self.field(form, "large_controls", "Larger Controls")
+        self.field(form, "high_contrast", "High Contrast")
+        self.field(form, "colour_hints", "Text and Symbol Hints")
+        self.field(form, "reduced_motion", "Reduce Motion")
+        page.addWidget(note("Reading and source fonts have independent controls under Markdown and Code."))
+        self.samples_row(page)
+        page = self.page("File Rules", "file-rules", "File Associations and Privacy")
+        def entry(form, key, title, hint):
+            field = QLineEdit(self.values[key])
+            field.setObjectName("search")
+            field.setMaxLength(4096)
+            field.setPlaceholderText(hint)
+            field.setMinimumWidth(310)
+            self.register(form, key, title, field)
+        form = self.form(page, "File Associations")
+        entry(form, "reader_rules", "Preview Reader", "*.notes=markdown, AppConfig=json")
+        entry(form, "view_rules", "Default View", "*.zip=Flat List, *.json=Tree")
+        page.addWidget(note("Separate rules with commas. Exact filenames win over patterns. Readers include text, markdown, json, csv, archive, image and pdf. Use a view name from the preview toolbar."))
+        form = self.form(page, "Privacy")
+        entry(form, "sensitive_files", "Protected Files", "*.key, *.secret, credentials.*")
+        entry(form, "trusted_projects", "Trusted Projects", "/home/me/project, /home/me/another")
+        page.addWidget(note("Protected filenames block automatic file previews. Listing project roots restricts language servers to those exact repositories. Starting one still requires confirmation."))
+        clear = QPushButton("Clear Saved Positions")
+        clear.clicked.connect(self.clear_positions)
+        page.addWidget(clear, 0, Qt.AlignLeft)
+        self.samples_row(page, "Code")
+
+    def clear_positions(self):
+        from qv.preview.developer import _position_file
+        try:
+            _position_file().unlink(missing_ok=True)
+        except OSError as exc:
+            self.status.setText(str(exc))
+        else:
+            self.status.setText("Saved positions cleared. Open previews can save again on close.")
+
     def performance_page(self):
         page = self.page("Performance", "performance", "Performance")
         form = self.pairs(page, "Cache and Thumbnails")
@@ -1140,6 +1306,7 @@ class Settings(QDialog):
                            ("thumbnail_limit", "Thumbnail Limit"), ("thumbnail_quality", "Thumbnail Quality")]:
             self.field(form, key, label)
         self.fields["thumbnail_quality"].setSuffix("%")
+        self.field(form, "preload", "Preload Nearby Images")
         form = self.pairs(page, "Worker Limits")
         memory = self.field(form, "worker_memory_mb", "Worker Memory (MiB)")
         memory.setSingleStep(256)
@@ -1440,6 +1607,14 @@ class Settings(QDialog):
                 if value in reserved:
                     raise ValueError(f"{value} is already assigned to {reserved[value]}.")
                 reserved[value] = KEYS[name]
+            elif isinstance(widget, QLineEdit):
+                value = widget.text().strip()
+                if name in ("reader_rules", "view_rules"):
+                    config.rules(value, readers=name=="reader_rules")
+                if name == "markdown_css" and value and value != self.values[name]:
+                    from qv.rendering.markdown import safe_css
+                    if not safe_css(value):
+                        raise ValueError("Use local CSS without resource loads, at-rules or markup.")
             else:
                 value = widget.value() if isinstance(widget, QSpinBox) else widget.currentData()
             restoring = name in ("panel_theme", "shiki_theme") and value in self.staged_themes

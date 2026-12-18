@@ -241,9 +241,17 @@ class PreviewTools(unittest.TestCase):
             self.assertEqual(folder.child(0).text(0), "b.txt")
             self.assertFalse(folder.child(0).icon(0).isNull())
 
+    def open_yaml(self):
+        from qv.rendering import renderers
+
+        with tempfile.TemporaryFile() as file:
+            file.write(b"key: value")
+            file.flush()
+            return self.open("demo.yaml", renderers.json_tree(file.fileno(), name="demo.yaml"))
+
     def test_sidebar_order_and_overflow(self):
         with patch.dict(q.SETTINGS, action_order="Validate|Minify", disabled_actions="Copy File"):
-            shell = self.open("demo.yaml", {"text": "key: value", "lexer": "YAML"})
+            shell = self.open_yaml()
             buttons = shell.inspector.findChildren(q.QPushButton, "inspAction")
             labels = [b.text() for b in buttons]
             self.assertEqual(labels[:2], ["Validate", "Minify"])
@@ -552,7 +560,7 @@ class PreviewTools(unittest.TestCase):
         self.assertEqual(tabs.currentWidget().currentItem().text(), "Second")
 
     def test_discard_queued_actions_after_navigation(self):
-        shell = self.open("demo.yaml", {"text": "key: value", "lexer": "YAML"})
+        shell = self.open_yaml()
         next(b for b in shell.inspector.findChildren(q.QPushButton) if b.text() == "Minify").click()
         task = self.w._action_job
         self.assertEqual(task.request["action"], "Minify")

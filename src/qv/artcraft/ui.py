@@ -120,7 +120,7 @@ def show(window, path, app, index=0):
             if title == "Preview":
                 image = views.ImageView(rows, "", window.theme)
                 image.fitted.connect(
-                    window._zoom_bar(view.status, (1, 800), 100, image.zoom, image.fit)
+                    window._zoom_bar(view.zoom, (1, 800), 100, image.zoom, image.fit)
                 )
                 stack.addWidget(image)
             else:
@@ -144,7 +144,7 @@ def show(window, path, app, index=0):
                 image_tools.raw_mode(window, view, stack, path, mode)
             else:
                 stack.setCurrentIndex(modes.index(mode))
-            view.status.setVisible(mode == "Preview")
+            view.zoom.setVisible(mode == "Preview")
 
         view.mode_changed.connect(switch)
         if props:

@@ -11,6 +11,37 @@ from PySide6.QtWidgets import (
 )
 
 
+from qv.preview.image_views import ImageCanvas
+
+
+def subtitle_style(size, colour, opacity):
+    return (f"background: rgba(0, 0, 0, {round(opacity * 255 / 100)}); color: {colour}; "
+            f"font-size: {size}px; padding: 4px;")
+
+
+class AlbumArt(ImageCanvas):
+    def __init__(self, pix, blur):
+        super().__init__(pix)
+        self.blur = blur
+        self.backdrop = None
+
+    def setPixmap(self, pix):
+        if self.blur:
+            # Downsample once per cover and let Qt interpolate the background.
+            side = max(5, 160 // self.blur)
+            self.backdrop = pix.scaled(side, side, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        super().setPixmap(pix)
+
+    def paintEvent(self, event):
+        if self.backdrop:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.setOpacity(0.52)
+            painter.drawPixmap(self.rect(), self.backdrop)
+            painter.end()
+        super().paintEvent(event)
+
+
 def command(bwrap, sandbox_flags):
     if not bwrap or not Path("/usr/bin/ffmpeg").is_file():
         return []
@@ -59,13 +90,14 @@ class _FramePreview(QLabel):
 class Analysis(_FramePreview):
     """Render only when requested, with at most one seek or spectrum in flight."""
 
-    def __init__(self, path, cmd, slider, video, shell):
+    def __init__(self, path, cmd, slider, video, shell, columns=3, interval=0):
         super().__init__(path, cmd)
         self.slider, self.video, self.shell = slider, video, shell
         self.size_px = (320, 180) if video else (960, 400)
         self.frames = []
         self.complete = False
         self.positions = []
+        self.columns, self.interval = columns, interval * 1000
         self.setAlignment(Qt.AlignCenter)
         self.setText("Waiting for duration…")
         self.setAccessibleName("Storyboard" if video else "Spectrogram")
@@ -88,7 +120,11 @@ class Analysis(_FramePreview):
             return
         if self.video:
             if not self.positions:
-                self.positions = [round(duration * (i + 0.5) / 9) for i in range(9)]
+                count = self.columns ** 2
+                if self.interval:
+                    self.positions = list(range(0, duration, self.interval)[:count])
+                else:
+                    self.positions = [round(duration * (i + 0.5) / count) for i in range(count)]
                 self.setToolTip("Click a frame to seek")
                 self.setCursor(Qt.PointingHandCursor)
             self._frame_at(self.positions[len(self.frames)])
@@ -101,7 +137,7 @@ class Analysis(_FramePreview):
 
     def _receive(self, pix):
         self.frames.append(pix)
-        self.complete = (not self.video or len(self.frames) == 9
+        self.complete = (not self.video or len(self.frames) == len(self.positions)
                          or (pix is None and len(self.frames) == 1))
         if self.complete and not any(self.frames):
             self.setText("Preview unavailable")
@@ -110,8 +146,10 @@ class Analysis(_FramePreview):
             QTimer.singleShot(0, self, self._next)
 
     def _tile(self, i):
-        return QRect(self.width() * (i % 3) // 3, self.height() * (i // 3) // 3,
-                     self.width() // 3, self.height() // 3).adjusted(3, 3, -3, -3)
+        columns = self.columns
+        rows = max(1, (len(self.positions) + columns - 1) // columns)
+        return QRect(self.width() * (i % columns) // columns, self.height() * (i // columns) // rows,
+                     self.width() // columns, self.height() // rows).adjusted(3, 3, -3, -3)
 
     def paintEvent(self, event):
         if not any(self.frames):
@@ -319,7 +357,7 @@ def edit_tags(window, info):
     return changes if accepted else {}
 
 
-def _export(window, source, cmd, title, ext, options, start=None):
+def _export(window, source, cmd, title, ext, options, start=None, *, artwork=None):
     """Stream to an unpublished file. Never give the decoder a host pathname."""
     folder = Path(window.archive_origin(source)).parent
     name = Path(source).stem + "-" + title.lower().replace(" ", "-") + "." + ext
@@ -339,6 +377,17 @@ def _export(window, source, cmd, title, ext, options, start=None):
     except OSError:
         window.notify("Cannot create a copy in this folder.", "failure")
         return
+    if artwork is not None:
+        # Bind a private snapshot, never a live host path or an image sequence.
+        cover = Path(tmp.name) / "cover"
+        try:
+            cover.write_bytes(artwork)
+        except OSError:
+            tmp.cleanup()
+            window.notify("Cannot stage this artwork.", "failure")
+            return
+        boundary = cmd.index("--")
+        cmd = cmd[:boundary] + ["--ro-bind", str(cover), "/cover"] + cmd[boundary:]
     output = Path(tmp.name) / "output"
     progress = QProgressDialog(f"{title}…", "Cancel", 0, 0, window)
     progress.setWindowTitle(title)
@@ -443,6 +492,18 @@ def actions(window, path):
     if not cmd:
         return result
     png = ["-frames:v", "1", "-c:v", "png", "-f", "image2pipe"]
+    covers = [s["index"] for s in streams if s.get("attached_pic") and type(s.get("index")) is int and 0 <= s["index"] < 64]
+    if covers:
+        def save_artwork():
+            selected = controls.get("art_stream")
+            art = selected if selected in covers else covers[0]
+            _export(window, path, cmd, "Save Artwork", "png", ["-map", f"0:{art}"] + png)
+        result.append(("Save Artwork", save_artwork))
+    if video and Path(path).suffix.lower() == ".mp4" and sum(
+        s.get("type") == "video" and not s.get("attached_pic") for s in streams
+    ) == 1 and len(covers) == 1:
+        result.append(("Replace Artwork", lambda: _video_artwork(window, path, cmd, covers[0], True)))
+        result.append(("Remove Artwork", lambda: _video_artwork(window, path, cmd, covers[0], False)))
     if video:
         result += [("Save Frame", lambda: _export(window, path, cmd, "Save Frame", "png",
                                                   ["-map", "0:V:0"] + png, start())),
@@ -453,9 +514,31 @@ def actions(window, path):
         ext = Path(path).suffix[1:].lower()
         if ext in MUXERS:
             result.append(("Edit Tags", retag))
-        art = next((s.get("index") for s in streams if s.get("attached_pic")), None)
-        if isinstance(art, int):
-            result.append(("Save Artwork", lambda: _export(
-                window, path, cmd, "Save Artwork", "png", ["-map", f"0:{art}"] + png)))
     result.append(("Convert", convert))
     return result
+
+def _video_artwork(window, path, cmd, stream, replace):
+    import stat
+
+    title = "Replace Artwork" if replace else "Remove Artwork"
+    options = ["-map", "0", "-map", f"-0:{stream}", "-c", "copy"]
+    data = None
+    if replace:
+        name, _ = QFileDialog.getOpenFileName(window, title, "", "Images (*.png *.jpg *.jpeg)")
+        if not name:
+            return
+        try:
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 16 << 20:
+                    raise ValueError
+                data = source.read((16 << 20) + 1)
+            if len(data) > 16 << 20 or not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+                raise ValueError
+        except (OSError, ValueError):
+            window.notify("Choose a PNG or JPEG up to 16 MiB.", "failure")
+            return
+        codec = "png" if data.startswith(b"\x89") else "mjpeg"
+        options = ["-protocol_whitelist", "file", "-f", "image2pipe", "-c:v", codec, "-i", "/cover"] + options
+        options.extend(["-map", "1:v:0", "-disposition:v:1", "attached_pic"])
+    _export(window, path, cmd, title, "mp4", options + ["-f", "mp4"], artwork=data)

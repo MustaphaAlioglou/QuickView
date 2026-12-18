@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (
     QStackedLayout, QStyleOptionViewItem, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from qv.desktop.theme import icon as control_icon
+from qv.desktop.theme import ICONS, icon as control_icon, interface_style
+from qv.preview import layout as preview_layout
 from qv.preview.code_view import CodeView as CodeView
 from qv.preview.image_views import ImageCanvas as ImageCanvas, ImageView as ImageView
 
@@ -207,17 +208,45 @@ STYLE = Template("""
         font-weight: 600;
     }
     #seg QPushButton:hover { color: $text; }
-    #seg QPushButton:checked { background-color: $btn_hover; color: $text_bright; }
-    #viewMode {
+    #seg QPushButton:checked { background-color: $accent; color: $accent_text; }
+    QComboBox {
         background: $btn; color: $text; border: 1px solid $line;
         border-radius: $radius_btn; padding: 4px 8px; font-size: 12px;
     }
-    #viewMode:hover { background: $btn_hover; }
-    #viewMode:focus { border-color: $text_dim; }
-    #viewMode QAbstractItemView {
+    QComboBox:hover { background: $btn_hover; }
+    QComboBox:focus { border-color: $accent; }
+    QComboBox::drop-down { width: 22px; border: none; }
+    QComboBox::down-arrow { image: url("@chevron@"); width: 14px; height: 14px; }
+    QComboBox#archiveType, QComboBox#archiveEncoding, QComboBox#viewMode {
+        padding: 5px 22px 5px 10px; border-radius: 8px;
+    }
+    QTreeWidget::item:selected, QListWidget::item:selected { background: $sel_tree; color: $accent_text; }
+    QComboBox QAbstractItemView::item { padding: 6px 10px; min-height: 18px; }
+    #gallerySize { min-width: 42px; border-radius: 8px; padding: 3px 7px; }
+    #zoomTools QPushButton { background: $btn; color: $text; border-radius: 7px; padding: 4px 10px; }
+    #zoomTools QPushButton:hover { background: $btn_hover; }
+    #zoomTools QSlider::groove:horizontal { background: $line; height: 4px; border-radius: 2px; }
+    #zoomTools QSlider::sub-page:horizontal { background: $accent; border-radius: 2px; }
+    #zoomTools QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: $accent; }
+    #fontSample { border: 1px solid $line; border-radius: 8px; padding: 9px 12px; background: $bg_alt; color: $text; }
+    #fontSample:focus { border-color: $accent; }
+    QComboBox QAbstractItemView {
         background: $bg; color: $text; border: none;
         selection-background-color: $accent; selection-color: $accent_text;
     }
+    #rangeMinimum, #rangeMaximum, #databasePager, #distribution, #splitSource {
+        background: $btn; color: $text; border: 1px solid $line;
+        border-radius: $radius_btn; padding: 3px 6px;
+    }
+    #databasePager:disabled { color: $text_faint; }
+    #distribution:checked, #splitSource:checked { background: $sel_tree; color: $accent_text; }
+    #rangeMinimum:focus, #rangeMaximum:focus, #distribution:focus, #splitSource:focus {
+        border-color: $text_dim;
+    }
+    QProgressBar#dataProgress { color: $text; background: $line; text-align: center;
+        border: none; border-radius: 3px; min-height: 16px; font-size: 11px; }
+    QProgressBar#dataProgress::chunk { background: $sel_tree; border-radius: 3px; }
+    QTreeWidget#dataTree { alternate-background-color: $bg_alt; }
     #barBtn {
         background-color: $btn; color: $text_soft;
         border: 1px solid $line; border-radius: 7px;
@@ -244,7 +273,13 @@ STYLE = Template("""
     #inspector { background-color: $bg_alt; border: none;
                  border-left: 1px solid $line; }
     #inspBody { background-color: $bg_alt; }
-    #inspHead { color: $text_soft; font-size: 12px; font-weight: 600; }
+    #inspHead { color: $text_soft; font-size: 12px; font-weight: 600; border: none;
+        padding: 2px 0; text-align: left; background: transparent; }
+    #inspHead:hover, #inspHead:focus { color: $text_bright; background: $btn_hover; }
+    #inspectorDivider { background: $bg_alt; }
+    #inspectorDivider:hover, #inspectorDivider:focus { background: $active; }
+    #statBadge { background: $surface_head; color: $text; border: 1px solid $line;
+        border-radius: 8px; padding: 3px 7px; font-size: 11px; }
     #inspNote { color: $text_muted; font-size: 11px; }
     #inspKey { color: $text_faint; font-size: 12px; }
     #inspVal { color: $text_bright; font-size: 12px; font-weight: 600; }
@@ -277,10 +312,11 @@ STYLE = Template("""
     #inspAction { min-height: 26px; font-size: 12px; color: $text; }
     #inspCopy:hover, #inspAction:hover, #inspAction:focus { background-color: $btn_hover; }
     #inspAction:pressed { background-color: $accent; color: $accent_text; }
+    #inspAction:disabled { background: $surface; color: $text_faint; }
     #seg QPushButton:focus, #barBtn:focus, #inspAction:focus, #inspCopy:focus {
         border-color: $text_dim;
     }
-""")
+""".replace("@chevron@", str(ICONS / "chevron-down.svg")))
 
 
 class Segmented(QFrame):
@@ -310,7 +346,7 @@ class Segmented(QFrame):
 
     def fit(self):
         self.layout().setCurrentWidget(
-            self.picker if self.width() < self._row.sizeHint().width() else self._row)
+            self.picker if self.picker.count() > 6 or self.width() < self._row.sizeHint().width() else self._row)
 
     def resizeEvent(self, event):
         self.fit()
@@ -334,6 +370,7 @@ class InfoBar(QFrame):
     def __init__(self, icon_name: str):
         super().__init__()
         self.setObjectName("infoBar")
+        self.metadata = "classic"
         self.setFixedHeight(52)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 0, 12, 0)
@@ -358,6 +395,13 @@ class InfoBar(QFrame):
         self._controls.setSpacing(8)
         lay.addLayout(self._controls)
 
+    def configure(self, prefs, colours):
+        self.metadata = prefs.get("metadata", "classic")
+        self._icon.setVisible(prefs.get("show_icons") != "off")
+        accent = prefs.get("format_accents") == "on"
+        self._icon.setStyleSheet(f"border: 2px solid {colours['accent']};" if accent else "")
+        self.setFixedHeight({"compact": 42, "spacious": 64}.get(prefs.get("density"), 52))
+
     def set_stats(self, stats):
         """stats: [(caption, value)] or [(caption, value, colour)]."""
         while self._cells.count():
@@ -368,6 +412,15 @@ class InfoBar(QFrame):
         captions = []
         for i, stat in enumerate(s for s in stats if s and s[1] not in (None, "")):
             captions.append(f"{stat[0]}  {stat[1]}")
+            if self.metadata == "hidden":
+                continue
+            if self.metadata == "badges":
+                badge = QLabel(captions[-1])
+                badge.setTextFormat(Qt.PlainText)
+                badge.setObjectName("statBadge")
+                self._cells.addWidget(badge, 0, Qt.AlignVCenter)
+                self._stats.append((badge, None))
+                continue
             sep = None
             if i:
                 sep = QFrame()
@@ -393,6 +446,7 @@ class InfoBar(QFrame):
             holder.setLayout(cell)
             self._cells.addWidget(holder, 0, Qt.AlignVCenter)
             self._stats.append((holder, sep))
+        self.setAccessibleDescription(" · ".join(captions))
         self._icon.setToolTip("\n".join(captions))
         self._fit_stats()
 
@@ -483,8 +537,12 @@ class StatusBar(QFrame):
             if item.widget() is not None:
                 item.widget().deleteLater()
 
+        self.parts = []
+        self.setToolTip("  ·  ".join(str(p) for p in (*left, *right) if p))
+
         def add(parts):
             for i, part in enumerate(p for p in parts if p):
+                sep = None
                 if i:
                     sep = QFrame()
                     sep.setObjectName("statusSep")
@@ -492,12 +550,38 @@ class StatusBar(QFrame):
                     self._lay.addWidget(sep, 0, Qt.AlignVCenter)
                 label = QLabel(part)
                 label.setTextFormat(Qt.RichText)
-                self._lay.addWidget(label)
+                label.setMinimumWidth(0)
+                label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                label.setMaximumWidth(label.sizeHint().width() + 2)
+                self._lay.addWidget(label, label.maximumWidth())
+                self.parts.append((label, sep))
 
         add(left)
         self._lay.addStretch(1)
         add(right)
+        self._fit()
         self.setVisible(bool(left or right))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        if not getattr(self, "parts", None):
+            return
+        remaining = self.width() - 42
+        for i in dict.fromkeys((0, len(self.parts) - 1, *range(len(self.parts)))):
+            label, sep = self.parts[i]
+            cost = label.maximumWidth() + (21 if sep else 10)
+            visible = remaining >= cost
+            label.setVisible(visible)
+            if sep:
+                sep.setVisible(visible)
+            if visible:
+                remaining -= cost
+        for (previous, _), (label, sep) in zip(self.parts, self.parts[1:]):
+            if sep:
+                sep.setVisible(not previous.isHidden() and not label.isHidden())
 
 
 class Bar(QWidget):
@@ -619,6 +703,7 @@ class Inspector(QScrollArea):
         self._lay.setSpacing(6)
         self._lay.addStretch(1)
         self.setWidget(self._body)
+        self._section_layout = None
         self._sections = 0
 
     def clear(self):
@@ -628,9 +713,13 @@ class Inspector(QScrollArea):
                 item.widget().deleteLater()
         self._lay.addStretch(1)
         self._sections = 0
+        self._section_layout = None
 
     def _add(self, widget):
-        self._lay.insertWidget(self._lay.count() - 1, widget)
+        if self._section_layout is not None:
+            self._section_layout.addWidget(widget)
+        else:
+            self._lay.insertWidget(self._lay.count() - 1, widget)
         return widget
 
     def _row(self, left, right=None, margins=(0, 1, 0, 1)):
@@ -644,6 +733,7 @@ class Inspector(QScrollArea):
         return self._add(row)
 
     def section(self, title: str, note: str = ""):
+        self._section_layout = None
         if self._sections:
             self._lay.insertSpacing(self._lay.count() - 1, 8)
             rule = QFrame()
@@ -652,13 +742,31 @@ class Inspector(QScrollArea):
             self._add(rule)
             self._lay.insertSpacing(self._lay.count() - 1, 8)
         self._sections += 1
-        head = QLabel(title)
+        head = QPushButton("▾")
+        label = QLabel(title, head)
+        label.setTextFormat(Qt.PlainText)
+        label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        label.setObjectName("inspHead")
+        layout = QHBoxLayout(head)
+        layout.setContentsMargins(17, 0, 0, 0)
+        layout.addWidget(label)
+        head.setMinimumHeight(label.sizeHint().height() + 4)
+        head.setAccessibleName(title)
+        head.setAutoDefault(False)
+        head.setCheckable(True)
+        head.setChecked(True)
         head.setObjectName("inspHead")
         right = None
         if note:
             right = QLabel(note)
             right.setObjectName("inspNote")
         self._row(head, right, margins=(0, 0, 0, 4))
+        group = self._add(QWidget())
+        self._section_layout = QVBoxLayout(group)
+        self._section_layout.setContentsMargins(0, 0, 0, 0)
+        self._section_layout.setSpacing(self._lay.spacing())
+        head.toggled.connect(group.setVisible)
+        head.toggled.connect(lambda on: head.setText("▾" if on else "▸"))
 
     def kv(self, key: str, value, colour: str = None):
         k = QLabel(key)
@@ -760,9 +868,17 @@ class Inspector(QScrollArea):
             lay = QHBoxLayout(row)
             lay.setContentsMargins(2 + 14 * min(level, 4), 1, 2, 1)
             lay.setSpacing(8)
-            tag = QLabel(badge)
+            kind, symbol = {"§": ("Section", "layers"), "f": ("Function", "code-xml"),
+                            "F": ("Function", "code-xml"),
+                            "C": ("Class", "blocks"), "N": ("Namespace", "folder")}.get(
+                                badge, ("Symbol", "file-text"))
+            tag = QLabel()
             tag.setObjectName("inspBadge")
-            tag.setFixedSize(18, 18)
+            tag.setToolTip(kind)
+            tag.setPixmap(control_icon(symbol, self.theme["text"]).pixmap(14))
+            tag.setFixedSize(20, 20)
+            row.setAccessibleDescription(f"{kind} {right}")
+            row.setToolTip(html.escape(f"{kind} · {name}  {right}"))
             tag.setAlignment(Qt.AlignCenter)
             label = FitLabel(name)
             label.setObjectName("inspSym")
@@ -847,16 +963,21 @@ class Shell(QWidget):
 
     mode_changed = Signal(str)
     side_toggled = Signal(bool)
+    side_resized = Signal(int)
 
     def __init__(self, theme: dict, icon_name: str, modes=(), mode=None,
-                 side: bool = True, side_open: bool = True):
+                 side: bool = True, side_open: bool = True, preferences=None):
         super().__init__()
         self.theme = theme
-        self.setStyleSheet(STYLE.substitute(theme))
+        prefs = preferences or {}
+        self.duration = 0 if prefs.get("reduced_motion") == "on" else prefs.get("animation_ms", 0)
+        self.setStyleSheet(interface_style(STYLE.substitute(theme), prefs))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.bar = InfoBar(icon_name)
+        self.bar.configure(prefs, theme)
+        density = prefs.get("density", "comfortable")
         outer.addWidget(self.bar)
         self.banner = Banner()
         outer.addWidget(self.banner)
@@ -865,14 +986,26 @@ class Shell(QWidget):
         middle.setSpacing(0)
         self._body = QVBoxLayout()
         self._body.setContentsMargins(0, 0, 0, 0)
-        middle.addLayout(self._body, 1)
+        main = QVBoxLayout()
+        main.setSpacing(0)
+        main.addLayout(self._body, 1)
+        middle.addLayout(main, 1)
         self._side_lay = QVBoxLayout()
         self._side_lay.setContentsMargins(0, 0, 0, 0)
+        self.divider = preview_layout.Divider(self)
+        middle.addWidget(self.divider)
         middle.addLayout(self._side_lay)
         outer.addLayout(middle, 1)
         self.status = StatusBar()
         self.status.hide()
-        outer.addWidget(self.status)
+        main.addWidget(self.status)
+        self.zoom = QWidget()
+        self.zoom.setObjectName("zoomTools")
+        tools = QHBoxLayout(self.zoom)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(6)
+        self.zoom.hide()
+        outer.addWidget(self.zoom)
 
         self.segmented = None
         self._modes = {name: QPushButton(name) for name in modes}
@@ -881,8 +1014,13 @@ class Shell(QWidget):
             self.segmented = Segmented(self._modes.values(), self.activate_mode)
             self.bar.add_control(self.segmented)
             self.segmented.picker.addItems(modes)
+            if len(modes) > 6:
+                self.segmented.setFixedWidth(max(118, self.segmented.picker.sizeHint().width() + 14))
+                self.segmented.fit()
             self.set_mode(mode if mode in self._modes else modes[0])
         self.inspector = Inspector(theme)
+        self.inspector._lay.setSpacing({"compact": 3, "spacious": 10}.get(density, 6))
+        self.initial_width = self.side_width = SIDE_WIDTH
         self._side = self.inspector
         self._side_lay.addWidget(self.inspector)
         self.side_btn = None
@@ -892,6 +1030,13 @@ class Shell(QWidget):
             self.side_btn.setChecked(side_open)
             self.side_btn.toggled.connect(self._toggle_side)
         self._side.setVisible(side and side_open)
+        self.divider.setVisible(side and side_open)
+
+    def set_side_width(self, width):
+        self.side_width = max(250, min(460, int(width)))
+        self._side.setFixedWidth(self.side_width)
+        self.inspector.setFixedWidth(self.side_width)
+        self.side_resized.emit(self.side_width)
 
     @property
     def available_modes(self):
@@ -930,16 +1075,26 @@ class Shell(QWidget):
         return True
 
     def activate_mode(self, mode):
+        before = self.body()
+        if (self.duration and before and mode in self.available_modes and mode != self.current_mode
+                and before.isVisible() and before.width()*before.height()*before.devicePixelRatioF()**2 <= 3000000):
+            preview_layout.Transition(self, before, self.duration)
         if self.set_mode(mode):
             self.mode_changed.emit(mode)
 
     def present(self, enabled):
         self.bar.setVisible(not enabled)
+        if hasattr(self, "path_bar"):
+            self.path_bar.setVisible(not enabled)
         self.status.setFixedHeight(0 if enabled else StatusBar.HEIGHT)
-        self._side.setVisible(not enabled and bool(self.side_btn and self.side_btn.isChecked()))
+        visible = not enabled and bool(self.side_btn and self.side_btn.isChecked())
+        self._side.setVisible(visible)
+        self.divider.setVisible(visible)
+        self.side_toggled.emit(visible)
 
     def _toggle_side(self, on: bool):
         self._side.setVisible(on)
+        self.divider.setVisible(on)
         self.side_toggled.emit(on)
 
     def set_body(self, widget):
@@ -959,14 +1114,9 @@ class Shell(QWidget):
         self._side_lay.removeWidget(self._side)
         self._side.hide()
         self._side = widget
+        widget.setFixedWidth(self.side_width)
         self._side_lay.addWidget(widget)
         widget.setVisible(visible)
-
-
-class GridDelegate(QStyledItemDelegate):
-    def sizeHint(self, option, index):
-        # Uniform sizing otherwise takes the last icon as the size of every tile.
-        return self.parent().gridSize() - QSize(12, 8)
 
 
 FRACTION_ROLE = Qt.UserRole + 1

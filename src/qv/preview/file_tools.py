@@ -45,6 +45,10 @@ def choose_copy(parent, title, suggested, data):
     )
     if not path:
         return None
+    return publish_copy(path, data)
+
+
+def publish_copy(path, data):
     # Publish a complete copy without replacing a file created while the picker was open.
     staged = None
     try:
@@ -94,6 +98,7 @@ LABELS = (
     "Flip",
     "Resize",
     "Convert",
+    "Batch Convert",
     "Copy Colour",
     "Remove Metadata",
     "Export PNG",
@@ -121,16 +126,21 @@ LABELS = (
     "Extract To…",
     "Copy Formatted",
     "Format Code",
+    "Compare Formatting",
     "Compare Files",
     "Compare",
     "Edit Inline",
     "Edit Text",
     "Copy Contents",
+    "Open As",
+    "Language Server",
+    "Stop Language Server",
     "Pretty Print",
     "Minify",
     "Validate",
     "Export JSON",
     "Copy Column",
+    "Copy As…",
     "Filter Rows",
     "Install Font",
     "Copy Name",
@@ -165,6 +175,29 @@ def column_text(table, column):
     )
 
 
+def table_text(table, fmt, column=None):
+    import csv
+    import io
+    import json
+
+    columns = range(table.columnCount()) if column is None else [column]
+    header = [table.horizontalHeaderItem(i).text() if table.horizontalHeaderItem(i)
+              else f"Column {i+1}" for i in columns]
+    rows = [[cell.text() if (cell := table.item(r, c)) else "" for c in columns]
+            for r in range(table.rowCount()) if not table.isRowHidden(r)]
+    if fmt == "JSON":
+        return json.dumps([header, *rows] if column is None else [r[0] for r in rows],
+                          ensure_ascii=False)
+    if fmt == "Markdown":
+        def line(row):
+            return "| " + " | ".join(v.replace("\\", "\\\\").replace("|", "\\|")
+                                     .replace("\n", "<br>") for v in row) + " |"
+        return "\n".join(line(row) for row in [header, ["---"] * len(header), *rows])
+    out = io.StringIO()
+    csv.writer(out).writerows([header, *rows])
+    return out.getvalue()
+
+
 def filter_rows(table, query):
     query = query.casefold()
     for row in range(table.rowCount()):
@@ -176,6 +209,8 @@ def filter_rows(table, query):
                 for item in (table.item(row, col) for col in range(table.columnCount()))
             ),
         )
+        if getattr(table, "frozen", None):
+            table.frozen.setRowHidden(row, table.isRowHidden(row))
 
 
 def _report(window, title, text, other=None):
@@ -214,7 +249,8 @@ def _run(window, path, action):
     from qv.app.window import SandboxJob
 
     source = Path(path)
-    job = {"op": "action", "action": action, "name": source.name}
+    worker_action = "Format Code" if action == "Compare Formatting" else action
+    job = {"op": "action", "action": worker_action, "name": source.name}
     name = source.stem + "-formatted" + source.suffix
     target = path
     if action == "Compare Files":
@@ -230,7 +266,10 @@ def _run(window, path, action):
             window.notify("Select a file first", "followup")
             return
         job["member"] = member
-        name = Path(member).name
+        from qv.preview.archive_options import ask_password
+        if member in window._archive_data["encrypted"] and not ask_password(window, job):
+            return
+        name = Path(item.text(0)).name
     elif action == "Export Page":
         scroll = window._page_scroll
         current = 1
@@ -278,10 +317,10 @@ def _run(window, path, action):
             window.notify(data.decode(errors="replace"))
         elif action in ("Checksum", "View Dependencies", "Find Duplicates"):
             _report(window, action, data.decode(errors="replace"))
-        elif action == "Compare Files":
+        elif action in ("Compare Files", "Compare Formatting") and window._code_view:
             _report(
                 window,
-                f"{source.name}    |    {Path(target).name}",
+                "Original    |    Formatted" if action == "Compare Formatting" else f"{source.name}    |    {Path(target).name}",
                 window._code_view.toPlainText(),
                 data.decode(errors="replace"),
             )
@@ -343,12 +382,23 @@ def actions(window, path):
     if kind == "csv":
         tools("Export JSON")
         table = window._shell.body() if window._shell else None
+        if table and not isinstance(table, QTableWidget):
+            table = table.findChild(QTableWidget)
         if isinstance(table, QTableWidget):
 
             def filter_table():
                 query, ok = QInputDialog.getText(window, "Filter Rows", "Contains (empty shows all)")
                 if ok:
                     filter_rows(table, query)
+
+            def copy_as():
+                choices = [f"{scope} · {fmt}" for scope in ("Visible Rows", "Column")
+                           for fmt in ("CSV", "JSON", "Markdown")]
+                choice, ok = QInputDialog.getItem(window, "Copy As", "Selection", choices, 0, False)
+                if ok:
+                    scope, fmt = choice.split(" · ")
+                    column = max(0, table.currentColumn()) if scope == "Column" else None
+                    window._copy_text(table_text(table, fmt, column), f"{fmt} copied")
 
             result.extend(
                 [
@@ -358,14 +408,15 @@ def actions(window, path):
                             column_text(table, max(0, table.currentColumn())), "Column copied"
                         ),
                     ),
+                    ("Copy As…", copy_as),
                     ("Filter Rows", filter_table),
                 ]
             )
-    if kind == "json" or ext in (".yaml", ".yml"):
+    if (kind == "json" and ext not in (".xml", ".csproj", ".opml")) or ext in (".yaml", ".yml"):
         tools("Pretty Print", "Minify", "Validate", "Convert")
     if window._code_view is not None:
         if ext in (".py", ".pyw", ".pyi", ".js", ".cjs", ".mjs", ".jsx", ".sql"):
-            tools("Format Code")
+            tools("Format Code", "Compare Formatting")
         result.append(("Copy Formatted", partial(_copy_formatted, window)))
         tools("Compare Files")
     if kind == "other" or (kind != "folder" and os.access(path, os.X_OK)):

@@ -12,6 +12,9 @@ from qv.preview import engines
 
 def show_diagnostics(window, path, values):
     details = window._outcome.describe(window.current_kind)
+    edit = getattr(window, "_code_view", None)
+    if getattr(edit, "language", None):
+        details += f"\nLanguage: {edit.language} · {edit.match_rule or 'Automatic'}"
     failure = getattr(window, "_preview_error", "")
     if failure.startswith("timed out"):
         details += "\n\nThe preview worker timed out. Check the timeout in Settings → Performance."

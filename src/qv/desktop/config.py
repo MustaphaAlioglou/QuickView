@@ -27,6 +27,7 @@ effect on:
 """
 
 import configparser
+from fnmatch import fnmatchcase
 import os
 
 from qv.artcraft import craft
@@ -68,21 +69,49 @@ for _section, _entries in {
     "renderers": {"enhanced_previews": "on", "preview_cache": "on", "creative_projects": "on",
                   "craft_disabled": "none", **{kind + "_renderer": "auto" for kind in craft.TYPES}},
     "general": {"close_on_blur": "on", "follow_dolphin": "on", "live_reload": "on",
-                "privacy_mode": "off", "preview_history": "off", "show_in": "both"},
+                "privacy_mode": "off", "preview_history": "off", "reading_position": "off", "show_in": "both"},
+    "layout": {"inspector_open": "on", "remember_layout": "off", "reading_mode": "off",
+               "metadata": "classic", "show_icons": "on", "format_accents": "off",
+               "animation_ms": (140, 0, 500), "density": "comfortable", "panel_shadow": "on",
+               "opacity": (100, 70, 100), "global_font": "system", "ui_scale": (100, 90, 140)},
+    "accessibility": {"high_contrast": "off", "large_controls": "off", "reduced_motion": "off",
+                      "colour_hints": "on"},
+    "associations": {"reader_rules": "", "view_rules": ""},
+    "privacy": {"sensitive_files": "", "trusted_projects": "", "markdown_remote": "off"},
+    "performance": {"preload": "on"},
     "limits": {"worker_memory_mb": (0, 0, 4096), "worker_timeout_s": (0, 0, 60)},
     "appearance": {"accent": "system", "icon_theme": "system", "corner_radius": (12, 0, 32),
                    "sidebar_width": (270, 250, 460), "position": "centre", "open_mode": "default"},
     "images": {"image_zoom": (0, 0, 800), "image_background": "panel",
+               "image_overlay": "on", "checker_size": (10, 4, 64), "checker_theme": "neutral",
                "image_filmstrip": (0, 0, 1), "image_metadata": (1, 0, 1)},
     "folders": {"folder_mode": "grid", "folder_zoom": (100, 50, 200), "folder_sort": "name",
-                "show_hidden": "off", "hover_previews": "on",
+                "show_hidden": "off", "hover_previews": "on", "folder_preview": "off", "dim_hidden": "on",
+                "folder_labels": "name", "folder_badges": "off", "folder_git": "off",
+                "folder_covers": "off", "folder_remember": "off", "slideshow_seconds": (4, 1, 60),
                 "thumbnail_limit": (240, 0, 240), "thumbnail_quality": (85, 40, 100)},
     "media": {"media_volume": (100, 0, 100), "media_autoplay": "on", "media_loop": "off",
-              "media_artwork": "on", "media_subtitles": "off"},
+              "media_artwork": "on", "media_subtitles": "off",
+              "audio_waveform": "on", "video_thumbnails": "on", "artwork_blur": (0, 0, 40),
+              "storyboard_columns": (3, 2, 5), "storyboard_interval": (0, 0, 600),
+              "subtitle_size": (17, 10, 40), "subtitle_colour": "white", "subtitle_opacity": (71, 0, 100),
+              "subtitle_cps": (20, 5, 60), "subtitle_gap": (10, 1, 120)},
+    "markdown": {"markdown_theme": "book", "reading_font": "theme", "reading_size": (16, 10, 32),
+                 "reading_width": (860, 360, 1600), "reading_gap": (16, 0, 40),
+                 "reading_headings": (100, 75, 160), "reading_leading": (150, 110, 220),
+                 "markdown_tables": "striped", "markdown_code": "auto", "markdown_css": ""},
     "code": {"code_size": (12, 8, 30), "code_font": "monospace", "code_indent": (4, 1, 12),
-             "code_wrap": "on", "code_minimap": "off"},
+             "code_wrap": "on", "code_minimap": "off", "code_sticky": "on",
+             "code_gutter_changes": "on", "log_latest": "on", "log_timeline": "on",
+             "code_light": "auto", "code_dark": "auto", "code_weight": "normal",
+             "code_spacing": (0, 0, 16), "code_ligatures": "on", "code_rainbow": "off",
+             "code_matches": "on", "code_line": "on", "code_invisibles": "off",
+             "code_swatches": "on", "code_profiles": "{}"},
     "shortcuts": {"find_key": "Ctrl+F", "fullscreen_key": "F11", "source_key": "Ctrl+U",
                   "pin_key": "Ctrl+Shift+P", "scratchpad_key": "Ctrl+N"},
+    "data": {"data_page_size": (100, 25, 250), "data_numbers": "original", "data_colours": "blue",
+             "data_view": "table", "data_freeze": (0, 0, 3), "data_depth": "on",
+             "model_light": "studio", "model_background": "panel", "route_colours": "elevation"},
     "actions": {"action_order": "default", "disabled_actions": "none"},
 }.items():
     for _key, _value in _entries.items():
@@ -104,6 +133,8 @@ show_in = both
 # History is held in this session only. Privacy Mode also disables the
 # preview caches and QuickView logging without changing saved preferences.
 preview_history = off
+# Resume reading up to 40 files. on = this session, persist = across launches.
+reading_position = off
 privacy_mode = off
 
 [limits]
@@ -202,13 +233,28 @@ _CHOICES = {
     **{kind + "_renderer": ("auto", "builtin", app) + (("libreoffice",) if app in craft.OFFICE else ())
        for kind, app in craft.TYPES.items()},
     **{name: ("on", "off") for name, setting in _SETTINGS.items() if setting[2] in ("on", "off")},
+    "reading_position": ("off", "on", "persist"),
     "show_in": ("both", "dock", "tray"),
+    "density": ("compact", "comfortable", "spacious"),
+    "metadata": ("classic", "badges", "hidden"),
     "position": ("centre", "remember"),
     "open_mode": ("default", "choose"),
     "image_background": ("panel", "checker", "white", "black"),
-    "folder_mode": ("grid", "list", "tree", "treemap"),
+    "checker_theme": ("neutral", "light", "dark"),
+    "subtitle_colour": ("white", "yellow", "cyan"),
+    "folder_labels": ("name", "size", "modified", "none"),
+    "folder_mode": ("grid", "list", "tree", "treemap", "sunburst", "auto", "masonry", "filmstrip"),
     "folder_sort": ("name", "size", "modified", "kind"),
+    "data_view": ("table", "split"),
+    "data_numbers": ("original", "grouped", "scientific"),
+    "data_colours": ("blue", "amber", "violet", "off"),
+    "model_light": ("studio", "daylight", "soft", "unlit"),
+    "model_background": ("panel", "charcoal", "ivory", "sky"),
+    "route_colours": ("elevation", "solid"),
     "highlighter": ("pygments", "shiki"),
+    "code_weight": ("normal", "medium", "bold"),
+    "markdown_theme": ("book", "github", "obsidian", "paper", "editorial", "midnight", "terminal"),
+    "markdown_tables": ("striped", "grid", "simple"),
     "shiki_theme": ("auto", "github-dark", "github-light", "dracula",
                     "nord", "one-dark-pro", "dark-plus", "light-plus"),
     "book_theme": ("paper", "sepia", "dark", "gruvbox-dark", "gruvbox-light"),
@@ -268,9 +314,48 @@ def load(path: str = CONFIG_FILE) -> dict:
     return out
 
 
+def secondary_key(values, default):
+    assigned = {values[k] for k, spec in _SETTINGS.items() if spec[0] == "shortcuts"}
+    return next((key for key in (default, "Ctrl+Alt+" + default[-1], "Ctrl+Shift+" + default[-1])
+                 if key not in assigned), "")
+
+
+def sensitive(path, values):
+    patterns = values.get("sensitive_files", "")
+    if not patterns:
+        return False
+    name = os.path.basename(path)
+    return any(fnmatchcase(name, part.strip()) for part in patterns.split(",") if part.strip())
+
+
+def rules(text, *, readers=False):
+    result = {}
+    for pair in text.split(","):
+        if not pair.strip():
+            continue
+        key, _, value = pair.partition("=")
+        key, value = key.strip(), value.strip()
+        if (not key or not value or "/" in key or len(key) > 128 or len(value) > 80
+                or (readers and value.lower() not in ("text", "json", "csv", "markdown", "archive", "image", "pdf"))):
+            raise ValueError("Use filename=reader or *.extension=reader. Check the supported names.")
+        result[key] = value.lower() if readers else value
+    return result
+
+
+def association(path, values, key):
+    if not values.get(key):
+        return None
+    name = os.path.basename(path)
+    try:
+        options = rules(values[key], readers=key == "reader_rules")
+    except ValueError:
+        return None
+    return options.get(name) or next((v for k, v in options.items() if fnmatchcase(name, k)), None)
+
+
 def runtime_settings(values):
     if values["privacy_mode"] == "on":
-        return dict(values, preview_cache="off", preview_history="off")
+        return dict(values, preview_cache="off", preview_history="off", reading_position="off")
     return values
 
 

@@ -384,7 +384,7 @@ class Formats(unittest.TestCase):
             self.addCleanup(w.dismiss)
             w.show_files([str(self.folder / "sample.ttf")])
             w._render_job.frame(json.dumps(doc).encode())
-            box = w._shell.bar.findChild(QLineEdit)
+            box = w._shell.body().findChild(QLineEdit, "fontSample")
             app.processEvents()
             box.setFocus()
             app.processEvents()

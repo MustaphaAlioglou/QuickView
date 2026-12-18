@@ -6,9 +6,11 @@ import itertools
 import math
 import os
 import zipfile
+from datetime import datetime
 from xml.etree import ElementTree
 
-KINDS = {".gpx": "GPX", ".kml": "KML", ".kmz": "KMZ", ".tcx": "TCX"}
+MAPS = {".wkt": "WKT", ".mbtiles": "MBTiles", ".gpkg": "GeoPackage"}
+KINDS = {**MAPS, ".gpx": "GPX", ".kml": "KML", ".kmz": "KMZ", ".tcx": "TCX"}
 
 
 def _point(lat, lon, height=None):
@@ -23,7 +25,7 @@ def _point(lat, lon, height=None):
 
 
 def _segments(root):
-    if root.tag == "gpx":
+    if root.tag in ("gpx", "trk", "rte"):
         for node in root.iter():
             if node.tag in ("trkseg", "rte", "wpt"):
                 points = [node] if node.tag == "wpt" else node
@@ -32,7 +34,7 @@ def _segments(root):
                     for p in points
                     if p.tag in ("trkpt", "rtept", "wpt")
                 ]
-    elif root.tag == "TrainingCenterDatabase":
+    elif root.tag in ("TrainingCenterDatabase", "Track"):
         for track in root.iter("Track"):
             yield [
                 _point(
@@ -43,7 +45,7 @@ def _segments(root):
                 for p in track.findall("Trackpoint")
                 if p.find("Position") is not None
             ]
-    elif root.tag == "kml":
+    elif root.tag in ("kml", "Placemark"):
         for track in root.iter("Track"):
             segment = []
             for coord in track.findall("coord"):
@@ -71,8 +73,12 @@ def _distance(a, b):
     return 12742 * math.asin(math.sqrt(min(1, h)))
 
 
-def decode(fd, ext):
+def decode(fd, ext, layer=0, mode="elevation"):
 
+    if ext in MAPS:
+        from qv.documents import offline_maps
+
+        return offline_maps.decode(fd, ext, layer, mode)
     limit = 8 << 20
     if ext == ".kmz":
         with os.fdopen(os.dup(fd), "rb") as file, zipfile.ZipFile(file) as archive:
@@ -89,6 +95,20 @@ def decode(fd, ext):
     root = ElementTree.fromstring(source)
     for node in root.iter():
         node.tag = node.tag.rsplit("}", 1)[-1]
+    tags = {
+        "gpx": ("trk", "rte"),
+        "kml": ("Placemark",),
+        "TrainingCenterDatabase": ("Track",),
+    }
+    tracks = [n for n in root.iter() if n.tag in tags.get(root.tag, ())]
+    layers = ["All Tracks"]
+    if len(tracks) > 1:
+        layers.extend(
+            (n.findtext("name") or f"Track {i}")[:80]
+            for i, n in enumerate(tracks[:200], 1)
+        )
+        if 0 < layer < len(layers):
+            root = tracks[layer - 1]
     segments = [s for s in _segments(root) if s]
     labels = {}
     for node in root.iter("wpt"):
@@ -101,10 +121,37 @@ def decode(fd, ext):
         if point and node.findtext("name"):
             lon, lat, *_ = point.strip().split(",")
             labels[_point(lat, lon)[:2]] = node.findtext("name")[:80]
-    return _render(segments, labels, source)
+    doc = _render(segments, labels, source, mode)
+    if len(layers) > 1:
+        doc["layers"] = layers
+    timestamps = [
+        stamp.text
+        for p in root.iter()
+        if p.tag in ("trkpt", "rtept", "Trackpoint", "Track")
+        for stamp in p
+        if stamp.tag in ("time", "Time", "when") and stamp.text
+    ]
+    if timestamps:
+        first, last = timestamps[0], timestamps[-1]
+        try:
+            # Python 3.10 requires an explicit UTC offset.
+            start, end = (
+                datetime.fromisoformat(
+                    t.removesuffix("Z") + "+00:00" if t.endswith("Z") else t
+                )
+                for t in (first, last)
+            )
+            duration = end - start
+        except (ValueError, OverflowError, TypeError):
+            pass
+        else:
+            doc["rows"].extend([["Start", first[:64]], ["End", last[:64]]])
+            if duration.total_seconds() > 0:
+                doc["rows"].append(["Duration", str(duration)])
+    return doc
 
 
-def geojson(doc):
+def geojson(doc, mode="elevation"):
     segments, labels = [], {}
 
     def visit(item, name=""):
@@ -140,10 +187,10 @@ def geojson(doc):
                         labels[line[0][:2]] = name
 
     visit(doc)
-    return _render(segments, labels, "")
+    return _render(segments, labels, "", mode)
 
 
-def _render(segments, labels, source):
+def _render(segments, labels, source, mode):
     from PIL import Image, ImageDraw, ImageFont
 
     points = [p for segment in segments for p in segment]
@@ -166,6 +213,10 @@ def _render(segments, labels, source):
 
     stats = [["Distance", f"{distance:.2f} km"], ["Points", str(len(points))]]
     rows = [*stats, ["Segments", str(len(segments))]]
+    if any(
+        abs(a[1] - b[1]) > 180 for line in segments for a, b in itertools.pairwise(line)
+    ):
+        rows.append(["Date Line", "Crossed"])
     labels = dict(itertools.islice(labels.items(), 200))
     rows.extend(["Waypoint", name] for name in labels.values())
     heights = [z for profile in profiles for _, z in profile if z is not None]
@@ -195,11 +246,23 @@ def _render(segments, labels, source):
         font = ImageFont.load_default(size=24)
     except TypeError:  # Pillow before 10.1
         font = ImageFont.load_default()
+    if chart:
+        low, high = min(heights), max(heights)
+
+    def track(line, values, width):
+        if not chart or mode == "solid" or high == low:
+            draw.line(line, "#ffc06b", width=width)
+            return
+        for pair, (z0,z1) in zip(itertools.pairwise(line),itertools.pairwise(values)):
+            t=((z0+z1)/2-low)/(high-low)
+            colour=(round(62+190*t),round(178+60*min(t,1-t)),round(252-150*t))
+            draw.line(pair, colour, width=width)
+
     samples = []
     profile_iter = iter(profiles)
     for path, segment in zip(paths, segments):
         line = [(600 + (x - cx) * scale, 320 + (y - cy) * scale) for x, y in path]
-        draw.line(line, "#ffc06b", width=6)
+        track(line, (p[2] for p in segment), 6)
         draw.ellipse(_marker(line[0]), "#76dfb0")
         if len(line) > 1:
             if chart:
@@ -218,7 +281,6 @@ def _render(segments, labels, source):
                 stroke_fill="#191c22",
             )
     if chart:
-        low, high = min(heights), max(heights)
         draw.rectangle((0, 640, 1200, 900), "#242831")
         draw.text((40, 660), f"Elevation   {low:.0f} to {high:.0f} m", font=font)
         draw.text((1160, 660), f"{distance:.2f} km", font=font, anchor="ra")
@@ -227,7 +289,7 @@ def _render(segments, labels, source):
                 (40 + 1120 * d / distance, 860 - 140 * (z - low) / max(1, high - low))
                 for d, z in profile
             ]
-            draw.line(line, "#ffc06b", width=4)
+            track(line,(p[1] for p in profile),4)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return {

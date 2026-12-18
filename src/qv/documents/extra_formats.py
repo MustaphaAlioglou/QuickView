@@ -18,11 +18,13 @@ else:
         MIB,
         PACKAGES as PACKAGES,
         PALETTES as PALETTES,
+        PROJECT_DIRS as PROJECT_DIRS,
         SQLITE as SQLITE,
         _kind,
         _read,
         decode as decode,
         detect as detect,
+        is_environment as is_environment,
     )
 
 
@@ -50,7 +52,10 @@ def _present(window, path, shell, doc, options):
         shell.inspector.kv("Format", doc["kind"])
     from qv.app.window import SETTINGS
 
-    if (
+    if doc["kind"] in ("RPM", "Debian", "Flatpak") and Path(path).suffix.lower() != ".flatpakrepo":
+        from qv.preview.launch import package
+        shell.set_body(package(window, shell, path, doc))
+    elif (
         doc.get("kind") == "Repository"
         and "changes" in doc
         and SETTINGS["project_preview"] == SETTINGS["enhanced_previews"] == "on"
@@ -84,6 +89,14 @@ def show(window, path, **options):
         **options,
     )
     kind = _kind(job["name"], mime)
+    if kind in ("SQLite", "Parquet"):
+        from qv.app.window import SETTINGS
+
+        job["page_size"] = SETTINGS["data_page_size"]
+    elif kind in ("GPX", "KML", "KMZ", "TCX", "WKT", "GeoPackage"):
+        from qv.app.window import SETTINGS
+
+        job["route_colours"] = SETTINGS["route_colours"]
     shell.bar.set_stats([("Format", kind)])
     shell.status.set_parts(["Loading…"])
 
@@ -97,7 +110,7 @@ def show(window, path, **options):
             if not all(
                 isinstance(doc.get(k, []), list) and len(doc.get(k, [])) <= limit
                 for k, limit in (
-                    ("rows", 1000),
+                    ("rows", 2000 if kind == "Gettext" else 1000),
                     ("headers", 40),
                     ("schema", 1000),
                     ("stats", 40),
@@ -142,9 +155,13 @@ def show(window, path, **options):
                 window.show_archive(path, mime)
             elif kind in (
                 "Notebook",
+                "Lockfile",
+                "BibTeX",
+                "Gettext",
                 "Compose",
                 "Graphviz",
                 "PlantUML",
+                "WKT",
                 "GPX",
                 "KML",
                 "TCX",
@@ -160,6 +177,10 @@ def show(window, path, **options):
             else:
                 shell.status.set_parts([])
                 message = f"Could not preview this {kind} file."
+                if kind in ("GeoPackage", "MBTiles"):
+                    message = "Expected raster tiles or WGS 84 / Web Mercator features in a map up to 64 MiB. Vector layers require Shapely."
+                if kind == "Point Cloud":
+                    message = "Point cloud previews require laspy and, for LAZ, lazrs."
                 if kind == "DjVu" and not os.access("/usr/bin/ddjvu", os.X_OK):
                     message = "Install DjVuLibre for DjVu previews."
                 if kind == "3D Model" and Path(path).suffix.lower() not in (

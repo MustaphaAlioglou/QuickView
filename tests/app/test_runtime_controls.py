@@ -232,7 +232,7 @@ class RuntimeControls(unittest.TestCase):
             self.assertEqual(dialog.fields["live_reload"].currentData(), "on")
             privacy = dialog.fields["privacy_mode"]
             privacy.setChecked(True)
-            for name in ("preview_history", "preview_cache"):
+            for name in ("preview_history", "preview_cache", "reading_position"):
                 self.assertFalse(dialog.fields[name].isEnabled())
                 self.assertNotIn(name, dialog.changes())
             self.assertEqual(dialog.changes()["privacy_mode"], "on")
@@ -244,6 +244,13 @@ class RuntimeControls(unittest.TestCase):
                 self.assertEqual(dialog.changes()["worker_memory_mb"], 1024)
             privacy.setChecked(False)
             self.assertTrue(dialog.fields["preview_cache"].isEnabled())
+            resume = dialog.fields["reading_position"]
+            self.assertTrue(resume.isEnabled())
+            self.assertEqual(resume.currentData(), "off")
+            resume.setCurrentText("This Session")
+            self.assertEqual(dialog.changes()["reading_position"], "on")
+            resume.setCurrentText("Across Launches")
+            self.assertEqual(dialog.changes()["reading_position"], "persist")
 
     def test_engine_manager_matches_missing_tools_and_rescans(self):
         for setup in (True, False):

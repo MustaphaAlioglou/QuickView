@@ -57,6 +57,7 @@ class Switch(CheckBox):
     def paintEvent(self, event):
         c = self.window().control_colours
         painter = QPainter(self)
+        painter.scale(self.width() / 42, self.height() / 26)
         painter.setRenderHint(QPainter.Antialiasing)
         if not self.isEnabled():
             painter.setOpacity(0.42)
@@ -67,7 +68,7 @@ class Switch(CheckBox):
         fill = QColor(c["active"] if self.isChecked() else c["scroll_handle"])
         painter.setBrush(fill.lighter(115) if self.underMouse() else fill)
         painter.drawRoundedRect(4, 4, 34, 18, 9, 9)
-        painter.setBrush(QColor(c["on_active"]) if self.isChecked() else Qt.white)
+        painter.setBrush(QColor(c["on_active"] if self.isChecked() else theme.accent_ink(fill.name())))
         painter.drawEllipse(22 if self.isChecked() else 6, 6, 14, 14)
 
 

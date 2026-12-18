@@ -194,8 +194,20 @@ def main() -> int:
             if first:  # a zero-page document
                 header(0)
         elif op == "text":
+            page = None
+            if "log_page" in job:
+                import io
+
+                from qv.rendering.log_page import read_page
+
+                page = read_page(fd, job["limit"], **job["log_page"])
+                if page is not None:
+                    src = io.BytesIO(page.pop("text").encode())
+
             def enrich(doc):
-                if job.get("structure"):
+                if page:
+                    doc["log_page"] = page
+                elif job.get("structure") and not job.get("language"):
                     from qv.documents import source_info
                     source_info.enrich(doc, job["name"])
 
@@ -207,7 +219,8 @@ def main() -> int:
             doc = renderers.highlight_text(
                 src, job.get("name", ""), job["limit"],
                 job.get("style", "one-dark"), shiki_theme=job.get("shiki_theme"),
-                on_preview=preview, excerpt=job.get("hover", False),
+                on_preview=preview, excerpt=job.get("hover", False), language=job.get("language"),
+                styles=job.get("styles"),
             )
             if state["header"]:
                 doc = {key: doc[key] for key in ("engine", "styles", "spans")}
@@ -286,7 +299,8 @@ def main() -> int:
             header(1)
             send(sock, json.dumps(
                 renderers.list_archive(fd, job.get("name", ""),
-                                       16 if job.get("hover") else renderers.ARCHIVE_MAX_ENTRIES)
+                                       16 if job.get("hover") else renderers.ARCHIVE_MAX_ENTRIES,
+                                       password=job.get("password"))
             ).encode())
         elif op == "av_info":
             from qv.media import av_insights
@@ -311,14 +325,16 @@ def main() -> int:
                 renderers.delimited_table(fd, job.get("name", ""))).encode())
         elif op == "json":
             header(1)
-            send(sock, json.dumps(renderers.json_tree(fd, name=job.get("name", ""))).encode())
+            send(sock, json.dumps(renderers.json_tree(fd, name=job.get("name", ""),
+                route_colours=job.get("route_colours","elevation"))).encode())
         elif op == "thumbs":
             names = job.get("names") or []
             if not isinstance(names, list):
                 raise RuntimeError("names must be a list")
             names = names[:renderers.FOLDER_THUMB_MAX]
             header(len(names))
-            for thumb in renderers.folder_thumbs(fd, names, job.get("size", 160), job.get("quality", 85)):
+            for thumb in renderers.folder_thumbs(fd, names, job.get("size", 160), job.get("quality", 85),
+                                                covers=job.get("covers") is True):
                 # Zero length is the end-of-stream marker, so a file that
                 # could not be read is one NUL byte instead.
                 send(sock, thumb or b"\0")
@@ -327,7 +343,7 @@ def main() -> int:
             # daemon's frame cap. Read whole first: the header has to say
             # how many frames follow, and a failure must come before it.
             data = renderers.read_archive_member(
-                fd, job.get("member", ""), archive_name=job.get("name", ""))
+                fd, job.get("member", ""), archive_name=job.get("name", ""), password=job.get("password"))
             chunk = 4 * 1024 * 1024
             parts = [data[i:i + chunk] for i in range(0, len(data), chunk)]
             header(len(parts))
@@ -378,6 +394,7 @@ def main() -> int:
                 fd, job.get("name", ""),
                 job.get("theme", renderers.DEFAULT_BOOK_THEME),
                 job.get("style", "native"), notes=job.get("notes", True), siblings=related,
+                reading=job.get("reading"),
             )
             header(1)
             send(sock, json.dumps(doc).encode())
@@ -390,7 +407,7 @@ def main() -> int:
                 job.get("start", 0),
                 job.get("theme", renderers.DEFAULT_BOOK_THEME),
                 job.get("scale", 1.0),
-                job.get("style", "one-dark"),
+                job.get("style", "one-dark"), reading=job.get("reading"),
             ):
                 if first:
                     # The headings travel with the pages, as a book's

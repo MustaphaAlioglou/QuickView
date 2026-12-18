@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QPlainTextEdit,
+    QPushButton,
     QSizePolicy,
     QStackedWidget,
     QTableWidget,
@@ -32,7 +33,7 @@ def search_target(shell):
     if isinstance(view, (QPlainTextEdit, QTextEdit, QListWidget, QTableWidget, QTreeWidget)):
         return view
     if view:
-        return view.findChild(QTableWidget)
+        return view.findChild(QTableWidget) or view.findChild(QListWidget, "folderGallery")
 
 
 def matches(view, query):
@@ -173,14 +174,86 @@ class TreeMap(QWidget):
             self.open_child(name)
 
 
+def breadcrumbs(window, shell, path):
+    from pathlib import Path
+    from PySide6.QtWidgets import QMenu
+
+    if not path or window._snapshot or window._scratch_path:
+        return
+    origin = Path(window.archive_origin(path))
+    buttons = []
+
+    class PathBar(QFrame):
+        def event(self, event):
+            if event.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show) and buttons:
+                space = self.width() - 190
+                if not shell.zoom.isHidden():
+                    space -= shell.zoom.sizeHint().width()
+                for button, sep in reversed(buttons):
+                    space -= button.sizeHint().width() + 18
+                    button.setVisible(space >= 0)
+                    sep.setVisible(space >= 0)
+                more.setVisible(len(parents) > len(buttons) or buttons[0][0].isHidden())
+            return super().event(event)
+
+    bar = shell.path_bar = PathBar()
+    bar.setObjectName("pathBar")
+    bar.setAccessibleName("Preview Path")
+    bar.setFixedHeight(38)
+    c = shell.theme
+    bar.setStyleSheet(f"""
+        #pathBar {{ border-top: 1px solid {c['line']}; background: {c['bg_alt']}; }}
+        #pathBar > QPushButton {{ background: transparent; color: {c['text_dim']}; padding: 3px 6px; border: none; }}
+        #pathBar > QPushButton:hover, #pathBar > QPushButton:focus {{ color: {c['text']}; background: {c['btn_hover']}; }}
+        #pathBar QLabel {{ color: {c['text']}; }}
+    """)
+    row = QHBoxLayout(bar)
+    row.setContentsMargins(10, 2, 16, 2)
+    row.setSpacing(3)
+    parents = list(reversed(origin.parents))
+    folder_icon = views.control_icon("folder", c["accent"])
+
+    def jump(folder):
+        window.show_files([str(folder)])
+
+    if parents:
+        more = QPushButton("…")
+        more.setAccessibleName("Parent Folders")
+        menu = QMenu(more)
+        for folder in parents:
+            menu.addAction(folder_icon, str(folder).replace("&", "&&"), lambda checked=False, p=folder: jump(p))
+        more.setMenu(menu)
+        row.addWidget(more)
+    for folder in parents[-4:]:
+        button = QPushButton((folder.name or "/").replace("&", "&&"))
+        button.setAccessibleName(str(folder))
+        button.setIcon(folder_icon)
+        button.setToolTip(str(folder))
+        button.setMaximumWidth(145)
+        button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        button.clicked.connect(lambda checked=False, p=folder: jump(p))
+        row.addWidget(button)
+        separator = QLabel("›")
+        row.addWidget(separator)
+        buttons.append((button, separator))
+    icon = QLabel()
+    current = folder_icon if window.current_kind == "folder" else window._file_icon(str(origin))
+    icon.setPixmap(current.pixmap(16, 16))
+    row.addWidget(icon)
+    row.addWidget(views.FitLabel(origin.name or "/"), 1)
+    row.addWidget(shell.zoom)
+    shell.layout().addWidget(bar)
+
+
 class FolderPeek(QFrame):
     """A mouse-transparent preview that lives only as long as its folder view."""
 
-    def __init__(self, view, request, artwork):
+    def __init__(self, view, request, artwork, shell=None):
         super().__init__(view if isinstance(view, TreeMap) else view.viewport())
         self.hide()
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setObjectName("folderPeek")
+        self.film = shell is not None and shell.current_mode == "Filmstrip"
+        self.setObjectName("filmPreview" if self.film else "selectionPreview" if shell is not None else "folderPeek")
         self.setAccessibleName("File Preview")
         self.view = view
         self.request = request
@@ -191,10 +264,10 @@ class FolderPeek(QFrame):
         self.delay.timeout.connect(self.preview)
         c = request.window.theme
         self.setStyleSheet(f"""
-            #folderPeek {{ background: {c['bg_alt']}; border: 1px solid {c['input_border']}; border-radius: 10px; }}
-            #folderPeek QLabel {{ color: {c['text']}; background: transparent; border: none; }}
-            #folderPeek #excerpt {{ background: {c['bg']}; border-radius: 6px; font: 12px monospace; padding: 6px; }}
-            #folderPeek #size {{ color: {c['text_faint']}; }}
+            #{self.objectName()} {{ background: {c['bg_alt']}; border: 1px solid {c['input_border']}; border-radius: 10px; }}
+            #{self.objectName()} QLabel {{ color: {c['text']}; background: transparent; border: none; }}
+            #{self.objectName()} #excerpt {{ background: {c['bg']}; border-radius: 6px; font: 12px monospace; padding: 6px; }}
+            #{self.objectName()} #size {{ color: {c['text_faint']}; }}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(9, 9, 9, 9)
@@ -210,6 +283,24 @@ class FolderPeek(QFrame):
         row.addWidget(self.name, 1)
         row.addWidget(self.size_label)
         layout.addLayout(row)
+        self.docked = shell is not None
+        if self.docked:
+            if not self.film:
+                self.setFixedHeight(190)
+                self.setFixedWidth(shell.side_width)
+                shell.side_resized.connect(self.setFixedWidth)
+                shell._side_lay.insertWidget(0, self)
+                view.destroyed.connect(self.deleteLater)
+                shell.side_toggled.connect(self.toggle_side)
+            self.delay.setInterval(180)
+            def selected(item, _previous):
+                self.reset()
+                self.path = request.window._folder_item_path(item)
+                if self.path:
+                    self.delay.start()
+            view.currentItemChanged.connect(selected)
+            selected(view.currentItem(), None)
+            return
         view.setMouseTracking(True)
         view.installEventFilter(self)
         if isinstance(view, QAbstractItemView):
@@ -220,11 +311,20 @@ class FolderPeek(QFrame):
             view.horizontalScrollBar().valueChanged.connect(self.reset)
             view.model().layoutChanged.connect(self.reset)
 
+    def toggle_side(self, visible):
+        self.setVisible(visible and self.path is not None and not self.delay.isActive())
+
     def reset(self):
         self.path = None
         self.delay.stop()
         self.request.cancel()
-        self.hide()
+        if self.film:
+            self.content.clear()
+            self.name.setText("")
+            self.size_label.clear()
+            self.show()
+        else:
+            self.hide()
 
     def eventFilter(self, obj, event):
         kind = event.type()
@@ -252,12 +352,30 @@ class FolderPeek(QFrame):
     def preview(self):
         path = self.path
         window = self.request.window
+        from qv.app.window import SETTINGS
+        from qv.desktop import config
+        if not path or (self.docked and (window._folder_view is not self.view or window._shell is None)):
+            return
+        if config.sensitive(path, SETTINGS):
+            return self.reset()
         try:
             info = os.lstat(path)
         except OSError:
-            return
+            return self.reset()
         if not stat.S_ISREG(info.st_mode):
+            return self.reset()
+        if not self.docked and not self.position_popup():
             return
+        name = os.path.basename(path)
+        self.name.setText(name)
+        self.size_label.setText(views.human_size(info.st_size))
+        self.content.setAlignment(Qt.AlignCenter)
+        self.content.setPixmap(window._file_icon(name).pixmap(64, 64))
+        self.setVisible(self.film or not self.docked or window._shell.side_btn.isChecked())
+        self.raise_()
+        self.load(window, path, name)
+
+    def position_popup(self):
         bounds = self.parentWidget().rect().adjusted(6, 6, -6, -6)
         x, y = self.pos_in_view.x(), self.pos_in_view.y()
         anchor = QRect(x, y, 1, 1)
@@ -277,13 +395,9 @@ class FolderPeek(QFrame):
         if width < 150 or height < 100:
             return
         self.setGeometry(x, y, width, height)
-        name = os.path.basename(path)
-        self.name.setText(name)
-        self.size_label.setText(views.human_size(info.st_size))
-        self.content.setAlignment(Qt.AlignCenter)
-        self.content.setPixmap(window._file_icon(name).pixmap(64, 64))
-        self.show()
-        self.raise_()
+        return True
+
+    def load(self, window, path, name):
         kind, _ = window.classify(path)
         receive = self.show_image
         if kind in ("image", "svg", "anim"):

@@ -247,7 +247,7 @@ class NoteViews(unittest.TestCase):
         job.done(True, "")
         shell = self.w._shell
         self.assertIsInstance(shell.body(), QGraphicsView)
-        shell.status.findChild(QSlider).setValue(160)
+        shell.zoom.findChild(QSlider).setValue(160)
         self.assertAlmostEqual(shell.body().transform().m11(), 1.6)
         shell.activate_mode("Source")
         self.assertEqual(self.w._render_job.request["op"], "text")

@@ -198,21 +198,49 @@ def configure(window, shell, tree, controls, info, video, tracks, attachments, s
         _lyrics_view(window, shell, info)
     _frame_controls(controls, video_view, video)
     covers = [s for s in attachments if s.get("attached_pic") and isinstance(s.get("index"), int)]
-    if controls["command"] and not video_view and settings.get("media_artwork") == "on" and len(covers) > 1:
-        picker = _picker(shell, "Artwork", "coverPicker",
-                         [s.get("title") or f"Artwork {n}" for n, s in enumerate(covers, 1)])
+    if controls["command"] and settings.get("media_artwork") == "on" and covers and (video_view or len(covers) > 1):
+        labels = [s.get("title") or f"Artwork {n}" for n, s in enumerate(covers, 1)]
+        if video_view:
+            labels.insert(0, "Show Artwork…")
+            art = QLabel()
+            art.setObjectName("videoCover")
+            art.setAccessibleName("Video Artwork")
+            art.setAlignment(Qt.AlignCenter)
+            art.hide()
+            layout.addWidget(art)
+        else:
+            art = controls["art"]
+        picker = _picker(shell, "Artwork", "coverPicker", labels)
         picker.setMinimumWidth(144)
-        controls["art_layout"].addWidget(picker, 0, Qt.AlignCenter)
+        if video_view:
+            row.addWidget(picker)
+        else:
+            controls["art_layout"].addWidget(picker, 0, Qt.AlignCenter)
 
         def cover(data):
             if data and len(data) == 640 * 640 * 4:
                 image = QImage(data, 640, 640, QImage.Format_RGBA8888)
-                controls["art"].setPixmap(QPixmap.fromImage(image))
+                pix = QPixmap.fromImage(image)
+                if video_view:
+                    pix = pix.scaled(192, 192, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    art.show()
+                art.setPixmap(pix)
             else:
                 window.notify("Artwork unavailable", "error")
 
-        picker.currentIndexChanged.connect(
-            lambda i: _request(window, shell, "cover", covers[i]["index"], cover))
+        def select_cover(i):
+            if video_view:
+                art.hide()
+                if i == 0:
+                    if previous := shell.media_jobs.pop("cover", None):
+                        previous.cancel()
+                    controls.pop("art_stream", None)
+                    return
+                i -= 1
+            controls["art_stream"] = covers[i]["index"]
+            _request(window, shell, "cover", controls["art_stream"], cover)
+
+        picker.currentIndexChanged.connect(select_cover)
 
     _loudness_controls(window, shell, controls, tracks, audio_index, row, layout, panel)
     _scene_controls(window, shell, controls, video_view, video, row, layout)

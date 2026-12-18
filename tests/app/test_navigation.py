@@ -56,9 +56,9 @@ class Navigation(unittest.TestCase):
         app.processEvents()
         shell = w._shell
         view = shell.body()
-        zoom = shell.status.findChild(q.QSlider)
+        zoom = shell.zoom.findChild(q.QSlider)
         self.assertIsNotNone(zoom)
-        self.assertGreater(zoom.x(), shell.status.width() // 2)
+        self.assertGreater(shell.zoom.x(), shell.path_bar.width() // 2)
         zoom.setValue(400)
         app.processEvents()
         self.assertEqual(view.transform().m11(), 4)
@@ -67,7 +67,7 @@ class Navigation(unittest.TestCase):
         center = view.mapToScene(view.viewport().rect().center())
         zoom.setValue(500)
         self.assertLess((view.mapToScene(view.viewport().rect().center()) - center).manhattanLength(), 1)
-        next(b for b in shell.status.findChildren(QAbstractButton) if b.text() == "Fit").click()
+        next(b for b in shell.zoom.findChildren(QAbstractButton) if b.text() == "Fit").click()
         app.processEvents()
         self.assertEqual(view.horizontalScrollBar().maximum(), 0)
         self.assertEqual(view.verticalScrollBar().maximum(), 0)
@@ -78,7 +78,7 @@ class Navigation(unittest.TestCase):
         path = self.file("icon.svg")
         w.show_files([path])
         w._display_image(path, q.QPixmap(64, 64), "64×64")
-        zoom = w._shell.status.findChild(q.QSlider)
+        zoom = w._shell.zoom.findChild(q.QSlider)
         zoom.setValue(300)
         job = w._render_job
         self.assertIsNotNone(job)
@@ -134,11 +134,11 @@ class Navigation(unittest.TestCase):
             next(b for b in w._shell.findChildren(QAbstractButton) if b.text() == "Single").click()
             w._display_image(pair[0], q.QPixmap(64, 64), "64×64")
             strip = w._shell.image_tools.strip
-            zoom = w._shell.status.findChild(q.QSlider)
+            zoom = w._shell.zoom.findChild(q.QSlider)
             zoom.setValue(250)
             strip.itemClicked.emit(strip.item(0))
             self.assertIsNotNone(w._shell)
-            self.assertEqual(w._shell.status.findChild(q.QSlider).value(), 250)
+            self.assertEqual(w._shell.zoom.findChild(q.QSlider).value(), 250)
             strip.itemClicked.emit(strip.item(1))
             self.assertEqual(w.current_path, pair[1])
             self.assertEqual(w.current_kind, "image")
@@ -188,7 +188,7 @@ class Navigation(unittest.TestCase):
         w.show_files([path])
         app.processEvents()
         shell = w._shell
-        zoom = shell.status.findChild(q.QSlider)
+        zoom = shell.zoom.findChild(q.QSlider)
         self.assertIsNotNone(zoom)
         grid = shell.body()
         # A smaller last thumbnail must not dictate the size of every cell.
@@ -221,7 +221,7 @@ class Navigation(unittest.TestCase):
             zoom.setValue(150)
         w._set_folder_mode(path, "Grid")
         self.assertEqual(shell.body().iconSize().width(), 168)
-        next(b for b in shell.status.findChildren(QAbstractButton) if b.text() == "Reset").click()
+        next(b for b in shell.zoom.findChildren(QAbstractButton) if b.text() == "Reset").click()
         self.assertEqual(shell.body().gridSize(), size)
 
     def test_kde_settings_and_empty_files_are_readable(self):
