@@ -10,6 +10,8 @@ Quick View opens a preview without leaving your file manager. Read a document, j
 
 [Install from source](#install-from-source), then select a file in your [file manager](#file-managers-and-shortcuts) or run `quickview README.md` from this checkout. Try **Ctrl+U** to see the Markdown behind this page. [Find a file type and its views](#features) or [compare two selections](#compare-files).
 
+<a name="gallery"></a>
+
 ## <img src="resources/icons/peek/images.png" width="32" align="middle" alt=""> Gallery
 
 **[Explore 24 sample files](https://deathrashed.github.io/QuickView/)** or open the [offline gallery](docs/demo.html) with `xdg-open docs/demo.html` from this checkout.
