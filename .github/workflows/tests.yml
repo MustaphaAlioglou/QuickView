@@ -5,6 +5,14 @@ on:
   pull_request:
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check shell, Rust and Python sources
+        run: make check
+
   unittest:
     runs-on: ubuntu-latest
     strategy:
@@ -41,7 +49,30 @@ jobs:
           UV_PYTHON_INSTALL_DIR: ${{ github.workspace }}/.ci-python
         run: |
           pipx run uv venv --managed-python --python ${{ matrix.python }} .venv
-          pipx run uv pip install --python .venv/bin/python PySide6 Pygments Pillow Markdown PyYAML pypdf
+          pipx run uv pip sync --python .venv/bin/python requirements/ci.txt
+
+      - name: Install optional preview engines
+        if: matrix.python == '3.14'
+        working-directory: src/shiki
+        run: |
+          node -e "if (Number(process.versions.node.split('.')[0]) < 20) process.exit(1)"
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Require real Node previews
+        if: matrix.python == '3.14'
+        run: |
+          .venv/bin/python - <<'PY'
+          import unittest
+          tests = unittest.defaultTestLoader.loadTestsFromNames([
+              "tests.desktop.test_code_themes.Themes.test_real_shiki_custom_syntax",
+              "tests.rendering.test_highlight.Shiki.test_real_shiki_preserves_outline_and_uses_qt_offsets",
+              "tests.documents.test_notes.Notes.test_equations_and_mermaid",
+              "tests.app.test_settings.SettingsFlow.test_code_sample_retains_fallback_when_theme_has_no_matching_rules",
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(tests)
+          if result.skipped or not result.wasSuccessful():
+              raise SystemExit("Required Node preview coverage failed")
+          PY
 
       - name: Run tests
-        run: .venv/bin/python -m unittest discover -v -s tests -t .
+        run: make test

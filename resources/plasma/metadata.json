@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Id": "org.quickview.panel",
+        "Name": "Quick View",
+        "Description": "Write in your scratchpad or launch Quick View tools",
+        "Icon": "quickviewowl",
+        "Category": "Utilities",
+        "License": "GPL-3.0-or-later",
+        "Version": "1.0.2"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

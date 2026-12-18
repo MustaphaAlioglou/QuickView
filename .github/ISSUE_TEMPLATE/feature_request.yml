@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a file format, integration or improvement to QuickView.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use public or synthetic examples only. Report security problems privately using [SECURITY.md](https://github.com/deathrashed/QuickView/blob/main/SECURITY.md).
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Describe your current steps and where you get stuck. Mention the file type or file manager if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What would you like QuickView to do?
+      description: Give a concrete example of what you would see or do differently.
+    validations:
+      required: true

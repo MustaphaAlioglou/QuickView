@@ -1,5 +1,8 @@
 .venv/
 __pycache__/
+.ruff_cache/
+# Python that CI installs into the workspace
+.ci-python/
 
 # Compiled fast-path client, built by install.sh from client.rs
 bin/quickview-client
@@ -9,4 +12,10 @@ code-review-*.md
 macos-parity-*.md
 
 # Optional syntax highlighting
-shiki/node_modules/
+src/shiki/node_modules/
+
+# Local environment values
+.env
+.env.*
+!.env.example
+!.env.*.example

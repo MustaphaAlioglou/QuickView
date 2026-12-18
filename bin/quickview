@@ -6,7 +6,7 @@ DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PY="$DIR/.venv/bin/python"
 
 if [[ $# == 1 && ( $1 == --settings || $1 == --setup ) ]]; then
-    exec "$PY" "$DIR/settings.py" "$1"
+    exec "$PY" "$DIR/src/qv/app/settings.py" "$1"
 fi
 
 # Fast path: if the daemon is already running, just hand it the paths and
@@ -17,8 +17,8 @@ fi
 if [ $# -gt 0 ]; then
     if [ -x "$DIR/bin/quickview-client" ]; then
         "$DIR/bin/quickview-client" "$@" && exit 0
-    elif "$PY" "$DIR/client.py" "$@"; then
+    elif "$PY" "$DIR/src/qv/ipc/client.py" "$@"; then
         exit 0
     fi
 fi
-exec "$PY" "$DIR/quickview.py" "$@"
+exec "$PY" "$DIR/src/qv/__main__.py" "$@"

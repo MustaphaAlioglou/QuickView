@@ -1,0 +1,15 @@
+markdown==3.10.3 ; python_full_version < '3.11'
+markdown==3.11.4 ; python_full_version >= '3.11'
+pillow==12.3.0 ; python_full_version < '3.11'
+pillow==13.0.0 ; python_full_version >= '3.11'
+pygments==2.21.0
+pypdf==7.4.0
+pyside6==6.12.1
+pyside6-addons==6.12.1
+pyside6-essentials==6.12.1
+pyside6-pdf==6.12.1.140
+pyside6-webengine==6.12.1.140
+pyyaml==6.0.5
+shiboken6==6.12.1
+tomli==2.5.0 ; python_full_version < '3.11'
+typing-extensions==4.16.0 ; python_full_version < '3.11'

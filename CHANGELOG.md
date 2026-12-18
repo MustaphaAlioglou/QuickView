@@ -5,6 +5,32 @@ project has no version tags yet, so entries are dated.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 
+## Unreleased
+
+### Changed
+
+- Application code now lives in `src/`, with feature modules in `src/qv/`.
+  Icons and desktop templates live in `resources/`. The installer and
+  `bin/quickview` still work from their original paths.
+- **The README was rewritten** around install, file managers, previews and
+  settings. Format details moved to `docs/guides/previews.md`, sandbox boundaries to
+  `docs/architecture/rendering.md` and focused test groups to `docs/runbooks/regression.md`.
+- **The test suite isolates itself.** It runs offscreen with a throwaway home
+  and no session bus, so a contributor's saved settings or running service no
+  longer fail folder navigation tests.
+- `docs/readme/capture.py` is now `scripts/docs/capture_readme.py`.
+
+### Added
+
+- **Inline editing** of supported text files, with Save and Save As.
+- **Preview plugins** that map a file extension to an existing reader. See
+  `docs/guides/plugins.md`.
+- **Preview Details** in the **…** menu, naming the reader behind each view.
+- **Privacy Mode**, Preview History and VS Code code themes in Settings.
+- `CONTRIBUTING.md`, `SECURITY.md`, `docs/architecture/glossary.md`, a pull request template,
+  Dependabot, pinned CI dependencies and CI checks that build the Rust client
+  and parse the shell scripts.
+
 ## 2026-12-12
 
 ### Added

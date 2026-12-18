@@ -1,0 +1,226 @@
+# QuickView — a Quick Look style file previewer for KDE Plasma.
+# Copyright (C) 2026 Mustapha Alioglou
+#
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version. This program is distributed WITHOUT ANY
+# WARRANTY; see the LICENSE file, or <https://www.gnu.org/licenses/>.
+
+"""Source and raw text previews with line numbers, folding and a minimap."""
+
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QTextFormat
+from PySide6.QtWidgets import QFrame, QPlainTextEdit, QTextEdit, QWidget
+
+
+class _Gutter(QWidget):
+    def __init__(self, view):
+        super().__init__(view)
+        self._view = view
+
+    def sizeHint(self):
+        return QSize(self._view.gutter_width(), 0)
+
+    def paintEvent(self, event):
+        self._view.paint_gutter(event)
+
+    def mousePressEvent(self, event):
+        view = self._view
+        line = view.cursorForPosition(event.position().toPoint()).blockNumber() + 1
+        view.fold(line)
+
+
+class _Minimap(QWidget):
+    def __init__(self, edit):
+        super().__init__(edit)
+        self.setFixedWidth(64)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Jump to Line")
+        edit.verticalScrollBar().valueChanged.connect(self.update_map)
+
+    def update_map(self, *_):
+        self.update()
+
+    def paintEvent(self, event):
+        edit = self.parent()
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(edit.theme["bg_alt"]))
+        count = edit.blockCount()
+        height = self.height()
+        rows = min(count, max(1, height // 2))
+        painter.setPen(QColor(edit.theme["text_muted"]))
+        for i in range(rows):
+            block = edit.document().findBlockByNumber(i * count // rows)
+            text = block.text()[:100]
+            if text.strip():
+                y = i * height // rows
+                painter.drawLine(3 + (len(text) - len(text.lstrip())) // 2, y,
+                                 4 + len(text) // 2, y)
+        start = edit.firstVisibleBlock().blockNumber()
+        end = edit.cursorForPosition(edit.viewport().rect().bottomRight()).blockNumber()
+        colour = QColor(edit.theme["text"])
+        colour.setAlpha(48)
+        painter.fillRect(0, start * height // count, self.width(), max(4, (end + 1 - start) * height // count), colour)
+
+    def mousePressEvent(self, event):
+        edit = self.parent()
+        line = int(edit.blockCount() * event.position().y() / max(1, self.height()))
+        edit.go_to_line(max(1, min(edit.blockCount(), line + 1)))
+
+    mouseMoveEvent = mousePressEvent
+
+
+class CodeView(QPlainTextEdit):
+    """Read-only text with line numbers, for source files and raw views."""
+
+    def __init__(self, theme: dict, settings=None):
+        super().__init__()
+        self.theme = theme
+        settings = settings or {}
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.NoFrame)
+        family = settings.get("code_font", "monospace")
+        if not all(c.isalnum() or c in " -_." for c in family):
+            family = "monospace"
+        font = QFont(family)
+        font.setStyleHint(QFont.Monospace)
+        font.setPixelSize(settings.get("code_size", 12))
+        self.setFont(font)
+        self.setStyleSheet(
+            f"QPlainTextEdit {{ background-color: {theme['bg']};"
+            f" color: {theme['text_dim']}; border: none;"
+            f" padding: 6px 4px; font-size: {font.pixelSize()}px; font-family: '{family}'; }}"
+        )
+        self.ensurePolished()
+        self.setTabStopDistance(settings.get("code_indent", 4) * self.fontMetrics().horizontalAdvance(" "))
+        self.folds = {}
+        self.collapsed = set()
+        self._gutter = _Gutter(self)
+        self.minimap = _Minimap(self)
+        self.show_minimap(settings.get("code_minimap") == "on")
+        self.blockCountChanged.connect(self._update_width)
+        self.updateRequest.connect(self._update_gutter)
+        self.cursorPositionChanged.connect(self._mark_line)
+        self._update_width()
+
+    def gutter_width(self) -> int:
+        digits = max(len(str(max(1, self.blockCount()))), 3)
+        return 18 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def show_minimap(self, show):
+        self.minimap.setVisible(show)
+        self._update_width()
+
+    def _update_width(self, *_):
+        right = 0 if self.minimap.isHidden() else self.minimap.width()
+        self.setViewportMargins(self.gutter_width(), 0, right, 0)
+        self.minimap.update()
+
+    def _update_gutter(self, rect, dy):
+        if dy:
+            self._gutter.scroll(0, dy)
+        else:
+            self._gutter.update(0, rect.y(), self._gutter.width(), rect.height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self.minimap.setGeometry(self.viewport().geometry().right() + 1, cr.top(),
+                                 self.minimap.width(), cr.height())
+        self._gutter.setGeometry(QRect(cr.left(), cr.top(),
+                                       self.gutter_width(), cr.height()))
+
+    def _mark_line(self):
+        sel = QTextEdit.ExtraSelection()
+        colour = QColor(self.theme["tree_hover"])
+        sel.format.setBackground(colour)
+        sel.format.setProperty(QTextFormat.FullWidthSelection, True)
+        sel.cursor = self.textCursor()
+        sel.cursor.clearSelection()
+        self.setExtraSelections([sel])
+        self._gutter.update()
+
+    def fold(self, line):
+        if line not in self.folds:
+            return
+        self.collapsed.symmetric_difference_update({line})
+        self._apply_folds()
+
+    def _apply_folds(self):
+        hidden_until = 0
+        doc = self.document()
+        block = doc.firstBlock()
+        while block.isValid():
+            number = block.blockNumber() + 1
+            visible = number > hidden_until
+            if number in self.collapsed:
+                hidden_until = max(hidden_until, self.folds[number])
+            if visible != block.isVisible():
+                block.setVisible(visible)
+                block.setLineCount(1 if visible else 0)
+            block = block.next()
+        doc.markContentsDirty(0, doc.characterCount())
+        self.viewport().update()
+        self._gutter.update()
+
+    def go_to_line(self, line: int):
+        parents = {first for first in self.collapsed if first < line <= self.folds[first]}
+        if parents:
+            self.collapsed -= parents
+            self._apply_folds()
+        block = self.document().findBlockByNumber(max(line - 1, 0))
+        if not block.isValid():
+            return
+        cursor = self.textCursor()
+        cursor.setPosition(block.position())
+        self.setTextCursor(cursor)
+        self.centerCursor()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.folds:
+            return
+        painter = QPainter(self.viewport())
+        painter.setPen(QColor(self.theme["line"]))
+        block = self.firstVisibleBlock()
+        step = self.tabStopDistance()
+        while block.isValid():
+            rect = self.blockBoundingGeometry(block).translated(self.contentOffset())
+            if rect.top() > event.rect().bottom():
+                break
+            if block.isVisible() and rect.bottom() >= event.rect().top():
+                text = block.text()[:128]
+                prefix = text[:len(text)-len(text.lstrip())]
+                width = self.fontMetrics().horizontalAdvance(prefix.replace("\t", " " * max(1,round(step/self.fontMetrics().horizontalAdvance(" ")))))
+                for i in range(min(24, round(width/step))):
+                    x = round(self.contentOffset().x()+self.document().documentMargin()+step*i)
+                    painter.drawLine(x,round(rect.top()),x,round(rect.bottom()))
+            block = block.next()
+        painter.end()
+
+    def paint_gutter(self, event):
+        p = QPainter(self._gutter)
+        p.fillRect(event.rect(), QColor(self.theme["bg"]))
+        current = self.textCursor().blockNumber()
+        block = self.firstVisibleBlock()
+        number = block.blockNumber()
+        top = round(self.blockBoundingGeometry(block)
+                    .translated(self.contentOffset()).top())
+        bottom = top + round(self.blockBoundingRect(block).height())
+        height = self.fontMetrics().height()
+        muted = QColor(self.theme["text_muted"])
+        bright = QColor(self.theme["text_soft"])
+        p.setFont(self.font())
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                p.setPen(bright if number == current else muted)
+                if number + 1 in self.folds:
+                    p.drawText(0, top, 12, height, Qt.AlignCenter, "›" if number+1 in self.collapsed else "⌄")
+                p.drawText(0, top, self._gutter.width() - 10, height,
+                           Qt.AlignRight, str(number + 1))
+            block = block.next()
+            top = bottom
+            bottom = top + round(self.blockBoundingRect(block).height())
+            number += 1
+        p.end()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the per-user launcher, Settings and the preview daemon.
 set -e
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # --pip-qt forces the old behaviour: a private PySide6 inside .venv, even
 # when the system has a perfectly good one. The escape hatch for a system
@@ -19,16 +19,40 @@ for arg in "$@"; do
     esac
 done
 
+LINK="$HOME/.local/bin/quickview"
+if [[ ( -e "$LINK" || -L "$LINK" ) && ! ( -L "$LINK" && "$LINK" -ef "$DIR/bin/quickview" ) ]]; then
+    echo "quickview: refusing to replace an existing command at $LINK" >&2
+    exit 1
+fi
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+SERVICE="$CONFIG/systemd/user/quickview.service"
+AUTOSTART="$CONFIG/autostart/quickview-daemon.desktop"
+# Earlier installs recorded the checkout alias in both the link and startup file.
+# The ownership check above makes the old target safe to match on upgrade.
+PREVIOUS="$DIR/bin/quickview"
+if [[ -L "$LINK" ]]; then
+    PREVIOUS="$(readlink "$LINK")"
+fi
+for file in "$SERVICE" "$AUTOSTART"; do
+    [[ -e "$file" || -L "$file" ]] || continue
+    if [[ -L "$file" || ! -f "$file" ]] ||
+       ! grep -Fxq -e "ExecStart=\"$DIR/bin/quickview\" --daemon" -e "Exec=\"$DIR/bin/quickview\" --daemon" \
+                   -e "ExecStart=\"$PREVIOUS\" --daemon" -e "Exec=\"$PREVIOUS\" --daemon" "$file"; then
+        echo "quickview: refusing to replace an unrelated startup file at $file" >&2
+        exit 1
+    fi
+done
+
 # ---------------------------------------------------------- dependencies
 # bubblewrap is not optional. Every parser runs inside the jail it
-# provides, and without it QuickView refuses to decode anything rather
+# provides, and without it Quick View refuses to decode anything rather
 # than fall back to parsing untrusted files in its own process.
 if ! command -v bwrap >/dev/null 2>&1; then
     cat >&2 <<'MSG'
 quickview: bubblewrap (bwrap) is required but was not found.
 
 Every file format is parsed inside a bubblewrap jail; without it
-QuickView will refuse to decode anything. Install it, then re-run:
+Quick View will refuse to decode anything. Install it, then re-run:
 
   Arch          sudo pacman -S bubblewrap
   Debian/Ubuntu sudo apt install bubblewrap
@@ -58,7 +82,7 @@ if [ ! -x "$PY" ]; then
     # inside. Where the system has them, this turns a ~650 MB private copy
     # into a ~20 KB stub, and the Qt libraries end up shared with Plasma's
     # own processes instead of being a second, private mapping of the same
-    # code. The jail can reach them: sandbox_flags() in quickview.py binds
+    # code. The jail can reach them: sandbox_flags() in window.py binds
     # /usr read-only, which covers system site-packages. It does *not* cover
     # ~/.local/lib, which this flag also exposes — hence the location test
     # in reachable_in_jail() below, since importing here proves nothing
@@ -75,7 +99,7 @@ if grep -qi '^include-system-site-packages *= *false' "$DIR/.venv/pyvenv.cfg" 2>
 fi
 
 # ------------------------------------------------------------ PySide6
-# Probed by module, not by a bare `import PySide6`: QuickView imports eight
+# Probed by module, not by a bare `import PySide6`: Quick View imports eight
 # Qt modules and distributions split them up differently. Four are needed
 # before the daemon can draw anything; the rest are imported lazily and
 # cost one file format each, so a missing one is a warning, not a reason to
@@ -84,8 +108,8 @@ fi
 # Where a module actually resolves. This matters more than it looks:
 # --system-site-packages also puts the *user* site directory on sys.path,
 # ahead of /usr, so a stray `pip install --user PySide6` satisfies every
-# probe below. The jail binds only /usr and APP_DIR (sandbox_flags() in
-# quickview.py), so such a copy works for the daemon and then vanishes
+# probe below. The jail binds only /usr and the checkout (sandbox_flags() in
+# window.py), so such a copy works for the daemon and then vanishes
 # inside bubblewrap — every worker dies on import and no file previews at
 # all, from an install that reported success. Only /usr and the venv count.
 # Always succeeds, printing nothing when the module is missing: under set -e
@@ -106,7 +130,7 @@ reachable_in_jail() {
 # Raise this deliberately if something newer gets used.
 qt_usable() {
     reachable_in_jail "$(module_dir PySide6)" || return 1
-    "$PY" - <<'EOF' >/dev/null 2>&1
+    "$PY" - <<'EOF'
 import sys
 from PySide6 import __version__ as v
 if tuple(int(p) for p in v.split(".")[:2]) < (6, 4):
@@ -123,12 +147,17 @@ EOF
 pip_install_qt() {
     "$PY" -m pip install --quiet --upgrade pip
     PIP_USER=0 "$PY" -m pip install --ignore-installed PySide6
+    # A successful wheel install can still leave QtNetwork missing a system library.
+    if ! qt_usable; then
+        echo "quickview: unable to load PySide6 6.4 or newer. Install any missing libraries shown above and retry." >&2
+        exit 1
+    fi
 }
 
 if [ "$PIP_QT" = 1 ]; then
     echo "Installing PySide6 into .venv (--pip-qt; a few hundred MB)..."
     pip_install_qt
-elif qt_usable; then
+elif qt_usable 2>/dev/null; then
     QT_WHERE="$("$PY" -c 'import PySide6,os;print(os.path.dirname(PySide6.__file__))')"
     QT_VER="$("$PY" -c 'import PySide6;print(PySide6.__version__)')"
     case "$QT_WHERE" in
@@ -195,9 +224,29 @@ for deps in 'Pillow>=10' 'pymupdf>=1.24' 'pypdf>=5' 'duckdb>=1.2' 'fonttools>=4'
         echo "  Optional preview tools unavailable: $deps"
 done
 
-if command -v npm >/dev/null && [ -f "$DIR/shiki/package-lock.json" ]; then
-    (cd "$DIR/shiki" && npm install --ignore-scripts --no-audit --no-fund --no-save) ||
-        echo "  Optional math, diagram and Shiki support unavailable."
+# npm ci deletes its target first. Stage it alongside the working modules.
+install_node_modules() (
+    cd "$DIR/src/shiki" || return 1
+    local stage
+    stage=$(mktemp -d .install.XXXXXXXX) || return 1
+    trap 'if [[ ! -e "$stage/old" && ! -L "$stage/old" ]]; then rm -rf -- "$stage"; fi' EXIT
+    cp package.json package-lock.json "$stage/" || return 1
+    (cd "$stage" && npm ci --ignore-scripts --no-audit --no-fund) || return 1
+    if [[ -e node_modules || -L node_modules ]]; then
+        [[ -d node_modules && ! -L node_modules ]] || return 1
+        mv -T node_modules "$stage/old" || return 1
+    fi
+    if ! mv -T "$stage/node_modules" node_modules; then
+        if [[ -d "$stage/old" ]]; then
+            mv -T "$stage/old" node_modules || echo "Previous modules saved in $PWD/$stage/old" >&2
+        fi
+        return 1
+    fi
+    rm -rf -- "$stage/old"
+)
+
+if command -v npm >/dev/null && [ -f "$DIR/src/shiki/package-lock.json" ]; then
+    install_node_modules || echo "  Optional math, diagram and Shiki update skipped."
 fi
 
 # Optional: syntax highlighting for the text preview. A missing Pygments
@@ -213,7 +262,7 @@ if ! reachable_in_jail "$(module_dir pygments)"; then
         echo "  (skipped — previews will be plain text)"
 fi
 
-for pair in yaml:PyYAML cryptography:cryptography ruff:ruff jsbeautifier:jsbeautifier sqlparse:sqlparse; do
+for pair in markdown:Markdown yaml:PyYAML cryptography:cryptography ruff:ruff jsbeautifier:jsbeautifier sqlparse:sqlparse; do
     if ! reachable_in_jail "$(module_dir "${pair%%:*}")"; then
         PIP_USER=0 "$PY" -m pip install --ignore-installed "${pair#*:}" ||
             echo "Optional ${pair#*:} unavailable. Related tools may be disabled."
@@ -235,26 +284,35 @@ rm -f "$DIR/bin/quickview-client"
 if command -v rustc >/dev/null 2>&1; then
     echo "Building the fast-path client..."
     rustc -O -C strip=symbols -C panic=abort --edition 2021 \
-        -o "$DIR/bin/quickview-client" "$DIR/client.rs" ||
+        -o "$DIR/bin/quickview-client" "$DIR/src/native/client.rs" ||
         echo "  (build failed — falling back to client.py, ~15 ms slower per preview)"
 else
     echo "rustc not found — using client.py (previews stay correct, ~15 ms slower)."
 fi
 
-"$PY" "$DIR/integrations.py" install
+"$PY" "$DIR/src/qv/desktop/integrations.py" install
 
 # Command on PATH (handy for terminal use: `quickview somefile`).
 mkdir -p "$HOME/.local/bin"
-ln -sf "$DIR/bin/quickview" "$HOME/.local/bin/quickview"
+if [ ! -L "$LINK" ]; then
+    ln -sT "$DIR/bin/quickview" "$LINK"
+fi
 
 # Background daemon, so previews open instantly (no Qt startup). Prefer a
 # systemd user service (starts at login, restarts on failure); fall back to
 # XDG autostart on systemd-less setups.
-if command -v systemctl >/dev/null 2>&1; then
-    mkdir -p "$HOME/.config/systemd/user"
-    cat > "$HOME/.config/systemd/user/quickview.service" <<EOF
+previous=""
+if [[ -f "$AUTOSTART" ]] && grep -Eq '^(Hidden=true|X-GNOME-Autostart-enabled=false)[[:space:]]*$' "$AUTOSTART"; then
+    previous=disabled
+fi
+if systemctl --user show --property=Version >/dev/null 2>&1; then
+    mkdir -p "$CONFIG/systemd/user"
+    if [ -f "$SERVICE" ]; then
+        previous="$(systemctl --user is-enabled quickview.service || true)"
+    fi
+    cat > "$SERVICE" <<EOF
 [Unit]
-Description=QuickView resident previewer (warm daemon for instant previews)
+Description=Quick View resident previewer (warm daemon for instant previews)
 After=graphical-session.target
 PartOf=graphical-session.target
 
@@ -266,20 +324,24 @@ RestartSec=5
 [Install]
 WantedBy=graphical-session.target
 EOF
-    rm -f "$HOME/.config/autostart/quickview-daemon.desktop"
+    rm -f "$AUTOSTART"
     systemctl --user daemon-reload
-    systemctl --user enable quickview.service
-    # restart, not `enable --now`: --now leaves an already-running daemon
-    # untouched, so an upgrade that changes the socket path or wire
-    # protocol would strand the old daemon on the old socket while new
-    # invocations spawn a second one. restart also starts a stopped unit.
-    systemctl --user restart quickview.service
+    # Upgrade a running daemon without undoing Autostart in Settings.
+    if [ "$previous" = disabled ]; then
+        systemctl --user try-restart quickview.service
+    else
+        systemctl --user enable quickview.service
+        systemctl --user restart quickview.service
+    fi
+elif [[ -f "$SERVICE" || "$previous" = disabled ]]; then
+    echo "Kept the existing Quick View startup settings."
 else
-    mkdir -p "$HOME/.config/autostart"
-    cat > "$HOME/.config/autostart/quickview-daemon.desktop" <<EOF
+    mkdir -p "$CONFIG/autostart"
+    cat > "$AUTOSTART" <<EOF
 [Desktop Entry]
 Type=Application
-Name=QuickView Daemon
+Name=Quick View Daemon
+Icon=quickviewowl
 Exec="$DIR/bin/quickview" --daemon
 X-KDE-StartupNotify=false
 NoDisplay=true
@@ -289,8 +351,8 @@ EOF
     setsid "$DIR/bin/quickview" --daemon >/dev/null 2>&1 < /dev/null &
 fi
 
-echo "Installed. Open QuickView Settings or run quickview --setup to configure previews."
-if [[ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/quickview/integrations.json" &&
+echo "Installed. Open Quick View Settings or run quickview --setup to configure previews."
+if [[ ! -e "$CONFIG/quickview/integrations.json" &&
       -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" && -t 0 ]]; then
     "$DIR/bin/quickview" --setup
 fi

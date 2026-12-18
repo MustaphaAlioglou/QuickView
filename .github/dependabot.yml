@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      github-actions-minor:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "npm"
+    directory: "/src/shiki"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "pip"
+    directory: "/requirements"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      pip-minor:
+        update-types: ["minor", "patch"]

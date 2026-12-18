@@ -1,0 +1,11 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+bin/quickview text eol=lf
+*.rs text eol=lf
+*.mjs text eol=lf
+
+# Left out of `git archive` release tarballs
+.github/ export-ignore
+docs/maintainers/ export-ignore
+resources/documentation/screenshots/historical/ export-ignore

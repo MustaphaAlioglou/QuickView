@@ -1,0 +1,6 @@
+PySide6
+Pygments
+Pillow>=10
+Markdown
+PyYAML
+pypdf>=5

@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a problem with a preview, shortcut or installation.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security problems, follow [SECURITY.md](https://github.com/deathrashed/QuickView/blob/main/SECURITY.md) instead.
+        Use a synthetic example. Remove personal paths and private content from screenshots and logs.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Desktop and QuickView version
+      description: Include your distribution, desktop, Wayland or X11, file manager and QuickView commit or release if known.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the command or shortcut, file format and reader from Preview Details if available.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true

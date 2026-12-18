@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="212" viewBox="0 0 1040 212" role="img" aria-labelledby="name description">
+  <title id="name">Quick View for Linux. Press Space to preview a file.</title>
+  <desc id="description">A Space key beside a Quick View window showing a mountain lake at sunset.</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#4e4087"/><stop offset=".6" stop-color="#ee8b83"/><stop offset="1" stop-color="#ffce81"/>
+    </linearGradient>
+    <clipPath id="shot"><rect x="716" y="51" width="263" height="136" rx="6"/></clipPath>
+  </defs>
+  <rect width="1040" height="212" rx="22" fill="#1c1c1c"/>
+  <g fill="#faf9ff" font-family="DejaVu Sans, sans-serif">
+    <text x="43" y="100" font-size="78" letter-spacing="-4" font-weight="700">Quick <tspan dx="14">View</tspan></text>
+    <text x="48" y="156" font-size="32" fill="#d0cadd">File previews for Linux</text>
+  </g>
+  <rect x="699" y="13" width="296" height="188" rx="14" fill="#242424" stroke="#57535f" stroke-width="2"/>
+  <circle cx="724" cy="33" r="9" fill="#494752"/>
+  <path d="m721 30 6 6m0-6-6 6" stroke="#faf9ff" stroke-width="1.7"/>
+  <path d="M927 33h20m12 0h9" stroke="#84818b" stroke-width="7" stroke-linecap="round"/>
+  <g clip-path="url(#shot)">
+    <path fill="url(#sky)" d="M716 51h263v136H716z"/>
+    <circle cx="884" cy="110" r="34" fill="#ffebad"/>
+    <path fill="#794b7e" d="m698 102 51-16 58 42 24-12 52 22 21-9 72-41 34 75H708Z"/>
+    <path fill="#e6a29b" d="M716 140h263v50H716z"/>
+    <path fill="#ffe9bf" d="M854 142h54l-30 4 21 3-42 3 17-4-14-1Z"/>
+    <path fill="#312959" d="m716 97 43 32 47 2 58 18-49 7 33 6 130 6v30H716Zm264 12-34 20-39 15 73 5Z"/>
+    <path fill="#191933" d="m716 148 68 7 77 19 119-19v40H716Zm60 12 10-24-6 3 8-22 7 22-5-3 10 24Z"/>
+    <path fill="#faf9ff" d="m821 68 2 6 6 2-6 2-2 6-2-6-6-2 6-2ZM930 70h3v3h-3zM778 79h3v3h-3Z"/>
+  </g>
+  <rect x="515" y="76" width="209" height="77" rx="17" fill="#544c62"/>
+  <rect x="515" y="66" width="209" height="77" rx="17" fill="#f2edf9" stroke="#cbbde1" stroke-width="2"/>
+  <text x="619" y="117" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="37" font-weight="bold" fill="#2f2743">Space</text>
+</svg>
